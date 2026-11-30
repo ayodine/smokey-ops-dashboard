@@ -4,6 +4,7 @@ import { RawProduct, RawDelivery, RawMovement, RawUsageItem, InventoryLot, Stock
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
 import { Button } from '@/components/ui/Button'
+import { ActionMenu, ActionMenuItem } from '@/components/ui/ActionMenu'
 import { TableActionButton } from '@/components/ui/TableActionButton'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { KumoTabs } from '@/components/ui/KumoTabs'
@@ -1112,41 +1113,50 @@ export const RawInventoryPage: React.FC = () => {
         title="Raw Material Inventory"
         subtitle="Manage fresh meats, cooking spices, hardwood charcoal, and oil deliveries from trusted local suppliers."
         actions={
-          <>
-            {hasPermission('perm_cycle_counts') && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleOpenBlindStocktake}
-                leftIcon={<ClipboardCheck className="w-4 h-4 text-zinc-600 dark:text-zinc-400" />}
-                className="h-10 px-4 text-sm font-medium shadow-xs"
-              >
-                Record Stock Count
-              </Button>
-            )}
-            {(hasRole(['admin', 'manager', 'inventory']) || hasPermission('perm_cycle_counts') || hasPermission('perm_intake')) && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => handleOpenEditProduct()}
-                leftIcon={<Plus className="w-4 h-4" />}
-                className="h-10 px-4 text-sm font-medium shadow-xs"
-              >
-                New Item
-              </Button>
-            )}
-            {hasPermission('perm_intake') && (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => handleOpenReceive()}
-                leftIcon={<PackagePlus className="w-4 h-4" />}
-                className="h-10 px-4 text-sm font-medium shadow-xs"
-              >
-                Add Received Stock
-              </Button>
-            )}
-          </>
+          (() => {
+            const secondaryItems: ActionMenuItem[] = [
+              ...(hasPermission('perm_cycle_counts')
+                ? [
+                    {
+                      id: 'stock-count',
+                      label: 'Record Stock Count',
+                      description: 'Log physical blind stocktake audit',
+                      icon: <ClipboardCheck className="w-4 h-4" />,
+                      onClick: handleOpenBlindStocktake,
+                    },
+                  ]
+                : []),
+              ...((hasPermission('perm_cycle_counts') ||
+                hasPermission('perm_intake'))
+                ? [
+                    {
+                      id: 'new-item',
+                      label: 'New Raw Item',
+                      description: 'Register a new raw ingredient or supply SKU',
+                      icon: <Plus className="w-4 h-4 text-[#c0201f]" />,
+                      onClick: () => handleOpenEditProduct(),
+                    },
+                  ]
+                : []),
+            ]
+            return (
+              <div className="flex items-center gap-2">
+                {secondaryItems.length > 0 && (
+                  <ActionMenu label="Actions" size="md" items={secondaryItems} />
+                )}
+                {hasPermission('perm_intake') && (
+                  <Button
+                    variant="primary"
+                    size="md"
+                    onClick={() => handleOpenReceive()}
+                    leftIcon={<PackagePlus className="w-4 h-4" />}
+                  >
+                    Add Received Stock
+                  </Button>
+                )}
+              </div>
+            )
+          })()
         }
       />
 
@@ -1507,7 +1517,7 @@ export const RawInventoryPage: React.FC = () => {
                     size="md"
                     type="submit"
                     form="fulfill-requisition-form"
-                    disabled={currentAccount?.role !== 'inventory' && currentAccount?.role !== 'admin' && currentAccount?.role !== 'manager'}
+                    disabled={!hasPermission('perm_intake')}
                   >
                     Fulfill & Issue Stock
                   </Button>
@@ -1543,8 +1553,8 @@ export const RawInventoryPage: React.FC = () => {
             </form>
           ) : (
             <form id="fulfill-requisition-form" onSubmit={handleConfirmFulfillRequisition} className="space-y-4 font-sans">
-              {/* Role Check Alert */}
-              {currentAccount?.role !== 'inventory' && currentAccount?.role !== 'admin' && currentAccount?.role !== 'manager' && (
+              {/* Permission Check Alert */}
+              {!hasPermission('perm_intake') && (
                 <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <div>

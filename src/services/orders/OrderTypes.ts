@@ -34,6 +34,11 @@ export interface AuthoritativeOrder {
   paystack_ref?: string | null
   notes?: string | null
   channel?: string | null
+  traffic_source?: string | null
+  utm_source?: string | null
+  utm_medium?: string | null
+  utm_campaign?: string | null
+  ad_click_id?: string | null
   created_at: string
   updated_at?: string | null
   deleted_at?: string | null
@@ -90,16 +95,31 @@ export interface PaginatedResult<T> {
   totalCount?: number
 }
 
+export type OrderTrafficSourceFilter =
+  | 'all'
+  | 'instagram'
+  | 'instagram_link'
+  | 'instagram_ad'
+  | 'facebook'
+  | 'facebook_ad'
+  | 'facebook_organic'
+  | 'whatsapp'
+  | 'google'
+  | 'snapchat_ad'
+  | 'walkin_pos'
+  | 'direct'
+
 export interface LogisticsQueueFilters {
   tab?: 'all' | 'unassigned' | 'assigned' | 'in_transit' | 'delivered'
   search?: string
-  dateRange?: { from?: string; to?: string }
+  dateRange?: { from?: string; to?: string; fromIso?: string; toIso?: string }
 }
 
 export interface WebsiteOrdersFilters {
   tab?: 'all' | 'walkin_pos' | 'intake' | 'packaging' | 'transit' | 'delivered'
   search?: string
-  dateRange?: { from?: string; to?: string }
+  trafficSource?: OrderTrafficSourceFilter
+  dateRange?: { from?: string; to?: string; fromIso?: string; toIso?: string }
 }
 
 export interface PackagingQueueFilters {
@@ -148,6 +168,7 @@ export type OrderSyncEventType =
   | 'products.updated'
   | 'system.low_stock'
   | 'system.accounts_updated'
+  | 'system.riders_updated'
 
 export interface OrderSyncEvent {
   event: OrderSyncEventType

@@ -25,7 +25,8 @@ import {
   Inbox
 } from 'lucide-react'
 import { Tooltip } from './Tooltip'
-import { DateRangePicker, type DateRange, formatLocalDateToYMD } from './DateRangePicker'
+import { DateRangePicker, type DateRange } from './DateRangePicker'
+import { matchesDateRange } from '@/lib/dateFilterUtils'
 
 export interface ColumnDef<T> {
   key: string
@@ -65,7 +66,13 @@ export interface DataTableProps<T> {
   filterCategories?: {
     name: string
     key: string
-    options: { label: string; value: string }[]
+    options: {
+      label: string
+      value: string
+      icon?: React.ReactNode
+      group?: string
+      description?: string
+    }[]
     activeValue: string
     onChange: (value: string) => void
   }[]
@@ -85,12 +92,22 @@ export interface DataTableProps<T> {
   itemsPerPageOptions?: number[]
   initialSortKey?: string
   initialSortDirection?: 'asc' | 'desc'
+  /** Controlled sort column key (for server-side sorting) */
+  sortKey?: string
+  /** Controlled sort direction (for server-side sorting) */
+  sortDirection?: 'asc' | 'desc'
+  /** Callback when sort column or direction changes */
+  onSortChange?: (sortKey: string | undefined, sortDirection: 'asc' | 'desc') => void
   mobileRender?: (item: T) => React.ReactNode
   showDefaultRowAction?: boolean
   enableColumnResize?: boolean
   enableAnimations?: boolean
   enableRowSelection?: boolean
   enableDateFilter?: boolean
+  /** Controlled DateRange (syncs picker UI with parent state) */
+  dateRange?: DateRange
+  /** Skip DataTable internal date filtering when parent already filters/queries by date */
+  externalDateFilter?: boolean
   dateField?: (item: T) => string | undefined
   onDateRangeChange?: (range: DateRange) => void
   isRowExpandable?: (item: T) => boolean
@@ -136,12 +153,17 @@ export function DataTable<T>({
   itemsPerPageOptions = [10, 25, 50],
   initialSortKey,
   initialSortDirection = 'asc',
+  sortKey: controlledSortKey,
+  sortDirection: controlledSortDirection,
+  onSortChange,
   mobileRender,
   showDefaultRowAction = false,
   enableColumnResize = true,
   enableAnimations = false,
   enableRowSelection = true,
   enableDateFilter = true,
+  dateRange: controlledDateRange,
+  externalDateFilter = false,
   dateField,
   onDateRangeChange,
   isRowExpandable,
@@ -157,8 +179,10 @@ export function DataTable<T>({
 }: DataTableProps<T>) {
   const [mounted, setMounted] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [sortKey, setSortKey] = useState<string | undefined>(initialSortKey)
-  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>(initialSortDirection)
+  const [internalSortKey, setInternalSortKey] = useState<string | undefined>(initialSortKey)
+  const [internalSortDirection, setInternalSortDirection] = useState<'asc' | 'desc'>(initialSortDirection)
+  const sortKey = controlledSortKey !== undefined ? controlledSortKey : internalSortKey
+  const sortDirection = controlledSortDirection !== undefined ? controlledSortDirection : internalSortDirection
   const [localCurrentPage, setLocalCurrentPage] = useState(1)
   const isServerPaginated = serverTotalCount !== undefined
   const activeCurrentPage = controlledCurrentPage !== undefined ? controlledCurrentPage : localCurrentPage
@@ -175,10 +199,12 @@ export function DataTable<T>({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [showSortMenu, setShowSortMenu] = useState(false)
   const [showExportMenu, setShowExportMenu] = useState(false)
-  const [dateFilterRange, setDateFilterRange] = useState<string>('all')
-  const [customStartDate, setCustomStartDate] = useState<string>('')
-  const [customEndDate, setCustomEndDate] = useState<string>('')
-  const [showDateFilterMenu, setShowDateFilterMenu] = useState(false)
+  const [internalDateRange, setInternalDateRange] = useState<DateRange>({
+    start: null,
+    end: null,
+    presetKey: 'all',
+  })
+  const effectiveDateRange = controlledDateRange ?? internalDateRange
 
   const { theme } = useTheme()
   const isDark = theme === 'dark'
@@ -282,8 +308,9 @@ export function DataTable<T>({
   // Filter Data
   const filteredData = useMemo(() => {
     if (isServerPaginated) {
-      let result = [...data]
-      if (sortKey) {
+      const result = [...data]
+      // When controlled server-side sorting is wired, the server already returns the full-DB sorted page
+      if (sortKey && !onSortChange) {
         const col = columns.find(c => c.key === sortKey)
         if (col && col.sortable !== false) {
           result.sort((a, b) => {
@@ -334,6 +361,7 @@ export function DataTable<T>({
         if (d) return String(d)
       }
       return (
+        item.sale_date ||
         item.delivered_at ||
         item.dispatch_date ||
         item.pickup_at ||
@@ -356,65 +384,15 @@ export function DataTable<T>({
       )
     }
 
-    if (dateFilterRange !== 'all') {
-      const now = new Date()
-      result = result.filter(item => {
-        const rawDate = getItemDate(item)
-        if (!rawDate) return false
-        const itemDate = new Date(rawDate)
-        const isStandardDateString = typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate.trim())
-        if (isNaN(itemDate.getTime()) && !isStandardDateString) return false
+    const hasActiveDateFilter =
+      !externalDateFilter &&
+      effectiveDateRange &&
+      ((effectiveDateRange.presetKey && effectiveDateRange.presetKey !== 'all') ||
+        Boolean(effectiveDateRange.start) ||
+        Boolean(effectiveDateRange.end))
 
-        let itemYMD = ''
-        if (typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())) {
-          itemYMD = rawDate.trim()
-        } else if (!isNaN(itemDate.getTime())) {
-          itemYMD = formatLocalDateToYMD(itemDate)
-        } else if (isStandardDateString) {
-          itemYMD = String(rawDate).trim().substring(0, 10)
-        }
-
-        if (dateFilterRange === 'today') {
-          return itemYMD === formatLocalDateToYMD(now)
-        }
-        if (dateFilterRange === 'yesterday') {
-          const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
-          return itemYMD === formatLocalDateToYMD(yesterday)
-        }
-        if (dateFilterRange === '30m') {
-          return itemDate.getTime() >= (now.getTime() - 30 * 60 * 1000)
-        }
-        if (dateFilterRange === '1h') {
-          return itemDate.getTime() >= (now.getTime() - 60 * 60 * 1000)
-        }
-        if (dateFilterRange === '6h') {
-          return itemDate.getTime() >= (now.getTime() - 6 * 60 * 60 * 1000)
-        }
-        if (dateFilterRange === '12h') {
-          return itemDate.getTime() >= (now.getTime() - 12 * 60 * 60 * 1000)
-        }
-        if (dateFilterRange === '24h') {
-          return itemDate.getTime() >= (now.getTime() - 24 * 60 * 60 * 1000)
-        }
-        if (dateFilterRange === '7d' || dateFilterRange === '7days') {
-          const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000)
-          return itemDate.getTime() >= sevenDaysAgo.getTime()
-        }
-        if (dateFilterRange === '30d' || dateFilterRange === '30days') {
-          const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
-          return itemDate.getTime() >= thirtyDaysAgo.getTime()
-        }
-        if (dateFilterRange === 'month') {
-          return itemDate.getMonth() === now.getMonth() && itemDate.getFullYear() === now.getFullYear()
-        }
-        if (dateFilterRange === 'custom') {
-          if (!itemYMD) return false
-          if (customStartDate && itemYMD < customStartDate) return false
-          if (customEndDate && itemYMD > customEndDate) return false
-          return true
-        }
-        return true
-      })
+    if (hasActiveDateFilter) {
+      result = result.filter(item => matchesDateRange(getItemDate(item), effectiveDateRange))
     }
 
     if (sortKey) {
@@ -443,33 +421,62 @@ export function DataTable<T>({
     }
 
     return result
-  }, [isServerPaginated, data, searchQuery, searchFilter, sortKey, sortDirection, columns, dateFilterRange, customStartDate, customEndDate, dateField])
+  }, [isServerPaginated, onSortChange, data, searchQuery, searchFilter, sortKey, sortDirection, columns, externalDateFilter, effectiveDateRange, dateField])
 
   // Pagination calculations
   const effectiveTotalCount = isServerPaginated ? (serverTotalCount ?? 0) : filteredData.length
   const totalPages = Math.max(1, Math.ceil(effectiveTotalCount / itemsPerPage))
+  const safeCurrentPage = isServerPaginated
+    ? Math.max(1, activeCurrentPage)
+    : Math.min(Math.max(1, activeCurrentPage), totalPages)
+
+  useEffect(() => {
+    if (!isServerPaginated && controlledCurrentPage === undefined && localCurrentPage > totalPages) {
+      setLocalCurrentPage(totalPages)
+    }
+  }, [isServerPaginated, controlledCurrentPage, localCurrentPage, totalPages])
+
   const paginatedData = useMemo(() => {
     if (isServerPaginated) {
       return filteredData
     }
-    const start = (activeCurrentPage - 1) * itemsPerPage
+    const start = (safeCurrentPage - 1) * itemsPerPage
     return filteredData.slice(start, start + itemsPerPage)
-  }, [isServerPaginated, filteredData, activeCurrentPage, itemsPerPage])
+  }, [isServerPaginated, filteredData, safeCurrentPage, itemsPerPage])
 
   // Sorting Handler
   const handleSort = (key: string) => {
     if (isResizingRef.current) return
+    if (onSortChange) {
+      const defaultDirForCol: 'asc' | 'desc' =
+        key.includes('date') || key === 'created_at' || key === 'amount' || key === 'total_value'
+          ? 'desc'
+          : 'asc'
+      const nextDir: 'asc' | 'desc' =
+        sortKey === key ? (sortDirection === 'asc' ? 'desc' : 'asc') : defaultDirForCol
+      setInternalSortKey(key)
+      setInternalSortDirection(nextDir)
+      onSortChange(key, nextDir)
+      handlePageChange(1)
+      setShowSortMenu(false)
+      return
+    }
     if (sortKey === key) {
-      if (sortDirection === 'asc') setSortDirection('desc')
+      if (sortDirection === 'asc') setSortDirectionOrInternal('desc')
       else {
-        setSortKey(undefined)
-        setSortDirection('asc')
+        setInternalSortKey(undefined)
+        setInternalSortDirection('asc')
       }
     } else {
-      setSortKey(key)
-      setSortDirection('asc')
+      setInternalSortKey(key)
+      setInternalSortDirection('asc')
     }
+    handlePageChange(1)
     setShowSortMenu(false)
+  }
+
+  const setSortDirectionOrInternal = (dir: 'asc' | 'desc') => {
+    setInternalSortDirection(dir)
   }
 
   // Row Selection Handlers
@@ -590,27 +597,13 @@ export function DataTable<T>({
     }
   }
 
-  const currentDateRange: DateRange = useMemo(() => {
-    if (dateFilterRange === 'custom' && customStartDate && customEndDate) {
-      return {
-        start: new Date(customStartDate + 'T00:00:00'),
-        end: new Date(customEndDate + 'T23:59:59.999'),
-        presetKey: 'custom'
-      }
-    }
-    if (dateFilterRange !== 'all') {
-      return {
-        start: null,
-        end: null,
-        presetKey: dateFilterRange
-      }
-    }
-    return {
-      start: null,
-      end: null,
-      presetKey: 'all'
-    }
-  }, [dateFilterRange, customStartDate, customEndDate])
+  const hasActiveFiltersInEmptyState = Boolean(
+    searchQuery.trim() ||
+    (effectiveDateRange?.presetKey && effectiveDateRange.presetKey !== 'all') ||
+    effectiveDateRange?.start ||
+    effectiveDateRange?.end ||
+    filterCategories?.some(c => c.activeValue && c.activeValue !== 'all')
+  )
 
   return (
     <div className="space-y-3.5 select-none font-sans">
@@ -672,23 +665,9 @@ export function DataTable<T>({
           {/* Custom Date Filter */}
           {enableDateFilter && (
             <DateRangePicker
-              value={currentDateRange}
+              value={effectiveDateRange}
               onChange={(range) => {
-                if (range.presetKey === 'all') {
-                  setCustomStartDate('')
-                  setCustomEndDate('')
-                  setDateFilterRange('all')
-                } else if (range.presetKey && range.presetKey !== 'custom') {
-                  setCustomStartDate(range.start ? formatLocalDateToYMD(range.start) : '')
-                  setCustomEndDate(range.end ? formatLocalDateToYMD(range.end) : '')
-                  setDateFilterRange(range.presetKey)
-                } else {
-                  if (range.start && range.end) {
-                    setCustomStartDate(formatLocalDateToYMD(range.start))
-                    setCustomEndDate(formatLocalDateToYMD(range.end))
-                  }
-                  setDateFilterRange('custom')
-                }
+                setInternalDateRange(range)
                 handlePageChange(1)
                 onDateRangeChange?.(range)
               }}
@@ -1005,10 +984,10 @@ export function DataTable<T>({
                     {typeof emptyMessage === 'string' ? (
                       <div className="max-w-md mx-auto flex flex-col items-center text-center">
                         <div className="w-12 h-12 rounded-full bg-muted/40 border border-border/80 flex items-center justify-center mb-3 text-muted-foreground/80">
-                          {Boolean(searchQuery.trim()) ? <Search className="w-5 h-5 text-primary" /> : <Inbox className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />}
+                          {hasActiveFiltersInEmptyState ? <Search className="w-5 h-5 text-primary" /> : <Inbox className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />}
                         </div>
                         <h4 className="text-sm font-semibold text-foreground mb-1">
-                          {Boolean(searchQuery.trim()) ? 'No Matching Records' : 'Active Queue Clear'}
+                          {hasActiveFiltersInEmptyState ? 'No Matching Records' : 'Active Queue Clear'}
                         </h4>
                         <p className="text-xs text-muted-foreground leading-relaxed">
                           {emptyMessage}
@@ -1270,10 +1249,10 @@ export function DataTable<T>({
             {typeof emptyMessage === 'string' ? (
               <div className="max-w-xs mx-auto flex flex-col items-center text-center">
                 <div className="w-10 h-10 rounded-full bg-muted/40 border border-border/80 flex items-center justify-center mb-2.5 text-muted-foreground/80">
-                  {Boolean(searchQuery.trim()) ? <Search className="w-4 h-4 text-primary" /> : <Inbox className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+                  {hasActiveFiltersInEmptyState ? <Search className="w-4 h-4 text-primary" /> : <Inbox className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
                 </div>
                 <h4 className="text-xs font-semibold text-foreground mb-1">
-                  {Boolean(searchQuery.trim()) ? 'No Matching Records' : 'Active Queue Clear'}
+                  {hasActiveFiltersInEmptyState ? 'No Matching Records' : 'Active Queue Clear'}
                 </h4>
                 <p className="text-[11px] text-muted-foreground leading-relaxed">
                   {emptyMessage}
@@ -1397,7 +1376,7 @@ export function DataTable<T>({
             />
           </div>
           <span className="ml-2 text-xs sm:text-[13px]">
-            Page {activeCurrentPage} of {totalPages} • {effectiveTotalCount.toLocaleString()} records
+            Page {safeCurrentPage} of {totalPages} • {effectiveTotalCount.toLocaleString()} records
           </span>
         </div>
 
@@ -1405,20 +1384,20 @@ export function DataTable<T>({
           <Button
             size="xs"
             variant="secondary"
-            onClick={() => handlePageChange(Math.max(1, activeCurrentPage - 1))}
-            disabled={activeCurrentPage <= 1 || isLoading}
+            onClick={() => handlePageChange(Math.max(1, safeCurrentPage - 1))}
+            disabled={safeCurrentPage <= 1 || isLoading}
             leftIcon={<ChevronLeft className="w-3.5 h-3.5" />}
           >
             Previous
           </Button>
           <span className="px-2 text-xs font-medium">
-            {activeCurrentPage} / {totalPages}
+            {safeCurrentPage} / {totalPages}
           </span>
           <Button
             size="xs"
             variant="secondary"
-            onClick={() => handlePageChange(Math.min(totalPages, activeCurrentPage + 1))}
-            disabled={activeCurrentPage >= totalPages || isLoading}
+            onClick={() => handlePageChange(Math.min(totalPages, safeCurrentPage + 1))}
+            disabled={safeCurrentPage >= totalPages || isLoading}
             rightIcon={<ChevronRight className="w-3.5 h-3.5" />}
           >
             Next

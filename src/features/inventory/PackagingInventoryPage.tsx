@@ -5,6 +5,7 @@ import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
 import { StatusBadge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { ActionMenu } from '@/components/ui/ActionMenu'
 import { TableActionButton } from '@/components/ui/TableActionButton'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { KumoTabs } from '@/components/ui/KumoTabs'
@@ -547,30 +548,31 @@ export const PackagingInventoryPage: React.FC = () => {
         actions={
           hasPermission('perm_transfers') ? (
             <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => handleOpenReturnModal()}
-                leftIcon={<RotateCcw className="w-4 h-4 text-emerald-600" />}
-                className="h-10 px-3.5 text-xs font-medium"
-              >
-                EOD Bench Return
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => handleOpenReceive()}
-                leftIcon={<PackageCheck className="w-4 h-4 text-zinc-600" />}
-                className="h-10 px-3.5 text-xs font-medium"
-              >
-                Receive Stock
-              </Button>
+              <ActionMenu
+                label="Actions"
+                size="md"
+                items={[
+                  {
+                    id: 'receive-stock',
+                    label: 'Receive Stock',
+                    description: 'Log incoming supplier packaging delivery',
+                    icon: <PackageCheck className="w-4 h-4" />,
+                    onClick: () => handleOpenReceive(),
+                  },
+                  {
+                    id: 'eod-bench-return',
+                    label: 'EOD Bench Return',
+                    description: 'Return unused packaging from bench to central store',
+                    icon: <RotateCcw className="w-4 h-4 text-emerald-600" />,
+                    onClick: () => handleOpenReturnModal(),
+                  },
+                ]}
+              />
               <Button
                 variant="primary"
-                size="sm"
+                size="md"
                 onClick={() => handleOpenIssueModal()}
                 leftIcon={<ArrowRightLeft className="w-4 h-4" />}
-                className="h-10 px-4 text-xs font-medium shadow-xs"
               >
                 Issue to Bench
               </Button>

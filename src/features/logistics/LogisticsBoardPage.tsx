@@ -318,7 +318,7 @@ export const LogisticsBoardPage: React.FC = () => {
     setIsAssignModalOpen(true)
   }
 
-  const handleConfirmAssign = (e: React.FormEvent) => {
+  const handleConfirmAssign = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedDelivery) return
 
@@ -327,16 +327,17 @@ export const LogisticsBoardPage: React.FC = () => {
       return
     }
 
+    let ok = false
     if (riderType === 'internal') {
       const match = riders.find(r => Number(r.rider_user_id) === Number(internalRiderId))
-      assignRider(
+      ok = await assignRider(
         selectedDelivery.id,
         'internal',
         match?.rider_name || 'Internal Rider',
         Number(internalRiderId)
       )
     } else {
-      assignRider(
+      ok = await assignRider(
         selectedDelivery.id,
         'third_party',
         thirdPartyName,
@@ -345,28 +346,85 @@ export const LogisticsBoardPage: React.FC = () => {
         receiptImage || undefined
       )
     }
-    setIsAssignModalOpen(false)
-    setActiveTab('assigned')
+    if (ok) {
+      setIsAssignModalOpen(false)
+      setActiveTab('assigned')
+    }
   }
 
   const handleDriverCollect = async (delivery: LogisticsDelivery) => {
+    const ok = await confirmRiderCollect(delivery.id, delivery)
+    if (!ok) return
     const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
     setBackendDeliveries(prev => prev.map(item =>
       (item.id === delivery.id || getCanonicalOrderRef(item) === getCanonicalOrderRef(delivery))
         ? { ...item, status: 'in_transit', pickup_at: nowTime }
         : item
     ))
-    await confirmRiderCollect(delivery.id, delivery)
+  }
+
+  const DELIVERY_PIN_ENABLED = false
+
+  const [pinConfirmTarget, setPinConfirmTarget] = useState<LogisticsDelivery | null>(null)
+  const [boardPinInput, setBoardPinInput] = useState('')
+  const [boardOverrideReason, setBoardOverrideReason] = useState('')
+  const [boardPinError, setBoardPinError] = useState('')
+  const [isBoardVerifying, setIsBoardVerifying] = useState(false)
+
+  const closeBoardPinModal = () => {
+    setPinConfirmTarget(null)
+    setBoardPinInput('')
+    setBoardOverrideReason('')
+    setBoardPinError('')
+    setIsBoardVerifying(false)
   }
 
   const handleMarkDelivered = async (delivery: LogisticsDelivery) => {
-    const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
-    setBackendDeliveries(prev => prev.map(item =>
-      (item.id === delivery.id || getCanonicalOrderRef(item) === getCanonicalOrderRef(delivery))
-        ? { ...item, status: 'delivered', delivered_at: nowTime }
-        : item
-    ))
-    await markDelivered(delivery.id, delivery)
+    if (!DELIVERY_PIN_ENABLED) {
+      const ok = await markDelivered(delivery.id, delivery)
+      if (!ok) return
+      const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
+      setBackendDeliveries(prev => prev.map(item =>
+        (item.id === delivery.id || getCanonicalOrderRef(item) === getCanonicalOrderRef(delivery))
+          ? { ...item, status: 'delivered', delivered_at: nowTime }
+          : item
+      ))
+      return
+    }
+    setPinConfirmTarget(delivery)
+    setBoardPinInput('')
+    setBoardOverrideReason('')
+    setBoardPinError('')
+  }
+
+  const submitBoardMarkDelivered = async () => {
+    if (!pinConfirmTarget) return
+    const cleanPin = boardPinInput.replace(/\D/g, '').trim()
+    const cleanOverride = boardOverrideReason.trim()
+    if (!cleanOverride && cleanPin.length !== 4) {
+      setBoardPinError("Enter the customer's 4-digit PIN or an admin override reason.")
+      return
+    }
+    setBoardPinError('')
+    setIsBoardVerifying(true)
+    const ok = await markDelivered(pinConfirmTarget.id, pinConfirmTarget, {
+      pin: cleanPin,
+      overrideReason: cleanOverride || undefined,
+    })
+    setIsBoardVerifying(false)
+    if (ok) {
+      const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
+      const targetId = pinConfirmTarget.id
+      const targetRef = getCanonicalOrderRef(pinConfirmTarget)
+      setBackendDeliveries(prev => prev.map(item =>
+        (item.id === targetId || getCanonicalOrderRef(item) === targetRef)
+          ? { ...item, status: 'delivered', delivered_at: nowTime }
+          : item
+      ))
+      closeBoardPinModal()
+    } else {
+      setBoardPinError('Invalid customer delivery PIN. Please verify the 4-digit PIN or provide an admin override reason.')
+    }
   }
 
   const unassignedColumns: ColumnDef<LogisticsDelivery>[] = [
@@ -884,9 +942,17 @@ export const LogisticsBoardPage: React.FC = () => {
                         <Button
                           variant="primary"
                           size="md"
-                          onClick={() => {
-                            handleDriverCollect(selectedDetailsDelivery)
-                            setIsDetailsModalOpen(false)
+                          onClick={async () => {
+                            const ok = await confirmRiderCollect(selectedDetailsDelivery.id, selectedDetailsDelivery)
+                            if (ok) {
+                              const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
+                              setBackendDeliveries(prev => prev.map(item =>
+                                (item.id === selectedDetailsDelivery.id || getCanonicalOrderRef(item) === getCanonicalOrderRef(selectedDetailsDelivery))
+                                  ? { ...item, status: 'in_transit', pickup_at: nowTime }
+                                  : item
+                              ))
+                              setIsDetailsModalOpen(false)
+                            }
                           }}
                         >
                           Driver Collect
@@ -1137,6 +1203,80 @@ export const LogisticsBoardPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Delivery PIN Verification Modal */}
+      <Dialog
+        isOpen={pinConfirmTarget !== null}
+        onClose={closeBoardPinModal}
+        title="Verify Customer Delivery PIN"
+        maxWidth="md"
+        footer={
+          <div className="flex items-center justify-between w-full">
+            <Button variant="secondary" size="md" onClick={closeBoardPinModal} disabled={isBoardVerifying}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={isBoardVerifying || (boardPinInput.replace(/\D/g, '').length !== 4 && !boardOverrideReason.trim())}
+              onClick={submitBoardMarkDelivered}
+            >
+              {isBoardVerifying ? 'Verifying...' : 'Confirm Delivered'}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3.5 text-xs">
+          <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
+            <p className="font-semibold text-sm text-zinc-900 dark:text-zinc-100">
+              Order #{pinConfirmTarget?.order_ref}
+            </p>
+            <p className="text-zinc-600 dark:text-zinc-400 mt-0.5">
+              Customer: <strong>{pinConfirmTarget?.customer_name}</strong> ({pinConfirmTarget?.phone})
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="board-delivery-pin" className="block font-semibold text-zinc-800 dark:text-zinc-200">
+              Customer 4-Digit Delivery PIN
+            </label>
+            <input
+              id="board-delivery-pin"
+              type="text"
+              inputMode="numeric"
+              maxLength={4}
+              placeholder="e.g. 4829"
+              value={boardPinInput}
+              onChange={(e) => {
+                setBoardPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))
+                if (boardPinError) setBoardPinError('')
+              }}
+              className="w-full h-11 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-center text-lg font-mono font-bold tracking-[0.35em]"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <label htmlFor="board-override-reason" className="block font-medium text-zinc-600 dark:text-zinc-400">
+              Admin Override Reason (optional, only if customer cannot provide PIN)
+            </label>
+            <input
+              id="board-override-reason"
+              type="text"
+              placeholder="e.g. Verified via phone call with customer"
+              value={boardOverrideReason}
+              onChange={(e) => {
+                setBoardOverrideReason(e.target.value)
+                if (boardPinError) setBoardPinError('')
+              }}
+              className="w-full h-9 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
+            />
+          </div>
+
+          {boardPinError && (
+            <p className="text-[11px] font-medium text-red-600 dark:text-red-400">{boardPinError}</p>
+          )}
+        </div>
+      </Dialog>
     </div>
   )
 }

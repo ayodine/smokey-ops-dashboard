@@ -1,5 +1,6 @@
 import { supabase } from '@/lib/supabase'
 import { isStorePickupOrder } from '@/lib/orderCanonical'
+import { resolveQueryIsoBounds } from '@/lib/dateFilterUtils'
 import type {
   AuthoritativeOrder,
   OrderCursor,
@@ -8,7 +9,8 @@ import type {
   WebsiteOrdersFilters,
   PackagingQueueFilters,
   WebsiteOrdersKPISummary,
-  ServerPaginatedResult
+  ServerPaginatedResult,
+  OrderTrafficSourceFilter
 } from './OrderTypes'
 
 const ORDER_SELECT_COLUMNS = [
@@ -30,6 +32,11 @@ const ORDER_SELECT_COLUMNS = [
   'paystack_ref',
   'notes',
   'channel',
+  'traffic_source',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'ad_click_id',
   'created_at',
   'updated_at',
   'deleted_at',
@@ -51,6 +58,91 @@ const ORDER_SELECT_COLUMNS = [
   'delivered_at',
   'order_items(id, order_id, product_id, name, qty, price, is_preorder, preorder_release_date)'
 ].join(',')
+
+const DAILY_SALES_ORDER_COLUMNS = [
+  'id',
+  'created_at',
+  'paid_at',
+  'status',
+  'channel',
+  'traffic_source',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'ad_click_id',
+  'total',
+  'delivery_fee',
+  'payment_method',
+  'notes',
+  'order_items(id, order_id, product_id, name, qty, price)'
+].join(',')
+
+const WEBSITE_ORDERS_SORT_COLUMN_MAP: Record<string, string> = {
+  created_at: 'created_at',
+  order_ref: 'id',
+  customer: 'customer_name',
+  traffic_source: 'traffic_source',
+  address: 'delivery_address',
+  amount: 'total',
+  payment: 'paid_at',
+  status: 'delivery_status',
+  rider: 'rider_name',
+}
+
+function applyTrafficSourceFilter<TQuery extends { or: (filters: string) => TQuery }>(
+  query: TQuery,
+  trafficSource?: OrderTrafficSourceFilter
+): TQuery {
+  if (!trafficSource || trafficSource === 'all') return query
+
+  // Precedence mirrors parseOrderAttribution(): traffic_source -> utm_source -> [Source:] -> [via ...]
+  switch (trafficSource) {
+    case 'instagram':
+      return query.or(
+        'traffic_source.ilike.%instagram%,and(traffic_source.is.null,utm_source.in.(instagram,ig)),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Instagram%)'
+      )
+    case 'instagram_ad':
+      return query.or(
+        'traffic_source.ilike.%instagram ad%,and(traffic_source.is.null,utm_source.in.(instagram,ig),utm_medium.ilike.%paid%),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Instagram Ad%)'
+      )
+    case 'instagram_link':
+      return query.or(
+        'traffic_source.ilike.%instagram link%,and(traffic_source.ilike.%instagram%,traffic_source.not.ilike.%ad%),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Instagram Link%)'
+      )
+    case 'facebook':
+      return query.or(
+        'traffic_source.ilike.%facebook%,and(traffic_source.is.null,utm_source.in.(facebook,fb)),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Facebook%)'
+      )
+    case 'facebook_ad':
+      return query.or(
+        'traffic_source.ilike.%facebook ad%,and(traffic_source.is.null,utm_source.in.(facebook,fb),utm_medium.ilike.%paid%),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Facebook Ad%)'
+      )
+    case 'facebook_organic':
+      return query.or(
+        'and(traffic_source.ilike.%facebook%,traffic_source.not.ilike.%ad%),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Facebook |%),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Facebook]%)'
+      )
+    case 'whatsapp':
+      return query.or(
+        'traffic_source.ilike.%whatsapp%,and(traffic_source.is.null,utm_source.in.(whatsapp,wa)),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: WhatsApp%),and(traffic_source.is.null,utm_source.is.null,notes.not.ilike.%[Source:%,notes.ilike.%[via WhatsApp%)'
+      )
+    case 'google':
+      return query.or(
+        'traffic_source.ilike.%google%,and(traffic_source.is.null,utm_source.ilike.%google%),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Google%)'
+      )
+    case 'snapchat_ad':
+      return query.or(
+        'traffic_source.ilike.%snap%,and(traffic_source.is.null,utm_source.ilike.%snap%),and(traffic_source.is.null,utm_source.is.null,notes.ilike.%[Source: Snap%)'
+      )
+    case 'walkin_pos':
+      return query.or('traffic_source.ilike.%walk-in pos%,channel.ilike.%pos%,notes.ilike.%[via Walk-in POS]%')
+    case 'direct':
+      return query.or(
+        'traffic_source.in.(Direct,"Website Storefront",storefront,website),and(traffic_source.is.null,utm_source.is.null,notes.is.null),and(traffic_source.is.null,utm_source.is.null,notes.not.ilike.%[Source:%,notes.not.ilike.%[via Walk-in POS]%,notes.not.ilike.%[via WhatsApp%)'
+      )
+    default:
+      return query
+  }
+}
 
 /**
  * OrderQueries
@@ -109,12 +201,13 @@ export class OrderQueries {
         )
       }
 
-      // 3. Date range filter
-      if (filters?.dateRange?.from) {
-        query = query.gte('created_at', `${filters.dateRange.from}T00:00:00.000Z`)
+      // 3. Date range filter (local timezone converted to UTC ISO)
+      const { fromIso, toIso } = resolveQueryIsoBounds(filters?.dateRange)
+      if (fromIso) {
+        query = query.gte('created_at', fromIso)
       }
-      if (filters?.dateRange?.to) {
-        query = query.lte('created_at', `${filters.dateRange.to}T23:59:59.999Z`)
+      if (toIso) {
+        query = query.lte('created_at', toIso)
       }
 
       // 4. Keyset Cursor: (created_at, id) < (cursor.createdAt, cursor.id)
@@ -240,7 +333,7 @@ export class OrderQueries {
 
       // 1. Tab filtering
       if (filters?.tab === 'walkin_pos') {
-        query = query.or('channel.ilike.%walk%,channel.ilike.%pos%')
+        query = query.or('traffic_source.ilike.%walk-in pos%,channel.ilike.%walk%,channel.ilike.%pos%,notes.ilike.%[via Walk-in POS]%')
       } else if (filters?.tab === 'intake') {
         query = query.in('packaging_status', ['ready_for_fulfillment'])
       } else if (filters?.tab === 'packaging') {
@@ -251,7 +344,12 @@ export class OrderQueries {
         query = query.ilike('delivery_status', '%deliver%')
       }
 
-      // 2. Search
+      // 2. Traffic source filtering
+      if (filters?.trafficSource && filters.trafficSource !== 'all') {
+        query = applyTrafficSourceFilter(query, filters.trafficSource)
+      }
+
+      // 3. Search
       const q = filters?.search?.trim()
       if (q) {
         query = query.or(
@@ -259,12 +357,13 @@ export class OrderQueries {
         )
       }
 
-      // 3. Date range
-      if (filters?.dateRange?.from) {
-        query = query.gte('created_at', `${filters.dateRange.from}T00:00:00.000Z`)
+      // 4. Date range (local timezone converted to UTC ISO)
+      const { fromIso, toIso } = resolveQueryIsoBounds(filters?.dateRange)
+      if (fromIso) {
+        query = query.gte('created_at', fromIso)
       }
-      if (filters?.dateRange?.to) {
-        query = query.lte('created_at', `${filters.dateRange.to}T23:59:59.999Z`)
+      if (toIso) {
+        query = query.lte('created_at', toIso)
       }
 
       // 4. Cursor
@@ -304,10 +403,11 @@ export class OrderQueries {
   /**
    * Authoritative KPI Aggregates for Website Orders Page
    */
-  static async getWebsiteOrdersKPIs(dateRange?: { from?: string; to?: string }): Promise<WebsiteOrdersKPISummary> {
+  static async getWebsiteOrdersKPIs(dateRange?: { from?: string; to?: string; fromIso?: string; toIso?: string }): Promise<WebsiteOrdersKPISummary> {
     try {
-      const p_from = dateRange?.from ? `${dateRange.from}T00:00:00.000Z` : null
-      const p_to = dateRange?.to ? `${dateRange.to}T23:59:59.999Z` : null
+      const { fromIso, toIso } = resolveQueryIsoBounds(dateRange)
+      const p_from = fromIso ?? null
+      const p_to = toIso ?? null
 
       const { data, error } = await supabase.rpc('get_website_orders_kpis', {
         p_from,
@@ -367,7 +467,10 @@ export class OrderQueries {
   static async getWebsiteOrdersPage(params: {
     tab?: string
     search?: string
-    dateRange?: { from?: string; to?: string }
+    trafficSource?: OrderTrafficSourceFilter
+    dateRange?: { from?: string; to?: string; fromIso?: string; toIso?: string }
+    sortBy?: string
+    sortDirection?: 'asc' | 'desc'
     page?: number
     limit?: number
   }): Promise<ServerPaginatedResult<AuthoritativeOrder>> {
@@ -390,7 +493,7 @@ export class OrderQueries {
 
       // 1. Tab filtering
       if (params.tab === 'walkin_pos') {
-        query = query.or('channel.ilike.%walk%,channel.ilike.%pos%')
+        query = query.or('traffic_source.ilike.%walk-in pos%,channel.ilike.%walk%,channel.ilike.%pos%,notes.ilike.%[via Walk-in POS]%')
       } else if (params.tab === 'intake') {
         query = query.in('packaging_status', ['ready_for_fulfillment'])
       } else if (params.tab === 'packaging') {
@@ -401,7 +504,12 @@ export class OrderQueries {
         query = query.ilike('delivery_status', '%deliver%')
       }
 
-      // 2. Search
+      // 2. Traffic Source filtering
+      if (params.trafficSource && params.trafficSource !== 'all') {
+        query = applyTrafficSourceFilter(query, params.trafficSource)
+      }
+
+      // 3. Search
       const q = params.search?.trim().replace(/[,()]/g, '')
       if (q) {
         query = query.or(
@@ -409,19 +517,23 @@ export class OrderQueries {
         )
       }
 
-      // 3. Date range
-      if (params.dateRange?.from) {
-        query = query.gte('created_at', `${params.dateRange.from}T00:00:00.000Z`)
+      // 4. Date range (local timezone converted to UTC ISO)
+      const { fromIso, toIso } = resolveQueryIsoBounds(params.dateRange)
+      if (fromIso) {
+        query = query.gte('created_at', fromIso)
       }
-      if (params.dateRange?.to) {
-        query = query.lte('created_at', `${params.dateRange.to}T23:59:59.999Z`)
+      if (toIso) {
+        query = query.lte('created_at', toIso)
       }
 
-      // 4. Stable ordering and range
-      query = query
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .range(fromIdx, toIdx)
+      // 5. Authoritative full-DB ordering + stable range
+      const ascending = params.sortDirection === 'asc'
+      const dbSortCol = (params.sortBy && WEBSITE_ORDERS_SORT_COLUMN_MAP[params.sortBy]) || 'created_at'
+      query = query.order(dbSortCol, { ascending, nullsFirst: false })
+      if (dbSortCol !== 'id') {
+        query = query.order('id', { ascending })
+      }
+      query = query.range(fromIdx, toIdx)
 
       const { data, count, error } = await query
       if (error) {
@@ -441,11 +553,67 @@ export class OrderQueries {
   }
 
   /**
+   * Fetches all paid orders within an optional date window (1,000-row chunks) for Daily Sales breakdown.
+   */
+  static async getDailySalesOrders(dateRange?: {
+    from?: string
+    to?: string
+    fromIso?: string
+    toIso?: string
+  }): Promise<AuthoritativeOrder[]> {
+    const pageSize = 1000
+    const maxRows = 20000
+    const { fromIso, toIso } = resolveQueryIsoBounds(dateRange)
+    const allItems: AuthoritativeOrder[] = []
+
+    try {
+      for (let from = 0; from < maxRows; from += pageSize) {
+        const to = from + pageSize - 1
+        let query = supabase
+          .from('orders')
+          .select(DAILY_SALES_ORDER_COLUMNS)
+          .is('deleted_at', null)
+          .neq('status', 'cancelled')
+          .neq('status', 'refunded')
+          .neq('status', 'pending_payment')
+          .or('paid_at.not.is.null,status.in.(processing,delivered)')
+
+        if (fromIso) {
+          query = query.gte('created_at', fromIso)
+        }
+        if (toIso) {
+          query = query.lte('created_at', toIso)
+        }
+
+        const { data, error } = await query
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+
+        if (error) {
+          console.error('[OrderQueries.getDailySalesOrders] Query error:', error.message)
+          break
+        }
+
+        const pageItems = (data || []) as unknown as AuthoritativeOrder[]
+        allItems.push(...pageItems)
+        if (pageItems.length < pageSize) {
+          break
+        }
+      }
+      return allItems
+    } catch (err) {
+      console.error('[OrderQueries.getDailySalesOrders] Exception:', err)
+      return allItems
+    }
+  }
+
+  /**
    * Server-Side Paginated Query for Delivered Logistics Orders
    */
   static async getDeliveredOrdersPage(params: {
     search?: string
-    dateRange?: { from?: string; to?: string }
+    dateRange?: { from?: string; to?: string; fromIso?: string; toIso?: string }
     page?: number
     limit?: number
   }): Promise<ServerPaginatedResult<AuthoritativeOrder>> {
@@ -474,11 +642,12 @@ export class OrderQueries {
         )
       }
 
-      if (params.dateRange?.from) {
-        query = query.gte('created_at', `${params.dateRange.from}T00:00:00.000Z`)
+      const { fromIso, toIso } = resolveQueryIsoBounds(params.dateRange)
+      if (fromIso) {
+        query = query.gte('created_at', fromIso)
       }
-      if (params.dateRange?.to) {
-        query = query.lte('created_at', `${params.dateRange.to}T23:59:59.999Z`)
+      if (toIso) {
+        query = query.lte('created_at', toIso)
       }
 
       query = query
@@ -603,6 +772,49 @@ export class OrderQueries {
     } catch (err) {
       console.error('[OrderQueries.getStorePickups] Exception:', err)
       return { items: [], nextCursor: null, hasMore: false }
+    }
+  }
+
+  /**
+   * Screen Query: Third Party Delivery & Invoice Audit
+   * Fetches all historical and active third-party courier orders directly from Postgres
+   * in 500-row pages without fresh-start cutoff or global queue truncation.
+   */
+  static async getThirdPartyDeliveries(): Promise<AuthoritativeOrder[]> {
+    const pageSize = 500
+    const maxRows = 5000
+    const allItems: AuthoritativeOrder[] = []
+
+    try {
+      for (let from = 0; from < maxRows; from += pageSize) {
+        const to = from + pageSize - 1
+        const { data, error } = await supabase
+          .from('orders')
+          .select(ORDER_SELECT_COLUMNS)
+          .is('deleted_at', null)
+          .neq('status', 'cancelled')
+          .neq('status', 'refunded')
+          .neq('status', 'pending_payment')
+          .or('rider_type.eq.third_party,third_party_provider.not.is.null,booked_fee.not.is.null')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+
+        if (error) {
+          console.error('[OrderQueries.getThirdPartyDeliveries] Query error:', error.message)
+          break
+        }
+
+        const pageItems = (data || []) as unknown as AuthoritativeOrder[]
+        allItems.push(...pageItems)
+        if (pageItems.length < pageSize) {
+          break
+        }
+      }
+      return allItems
+    } catch (err) {
+      console.error('[OrderQueries.getThirdPartyDeliveries] Exception:', err)
+      return allItems
     }
   }
 }

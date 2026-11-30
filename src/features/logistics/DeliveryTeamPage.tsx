@@ -63,6 +63,7 @@ export const DeliveryTeamPage: React.FC = () => {
   const [isOnboardModalOpen, setIsOnboardModalOpen] = useState(false)
   const [activeTab, setActiveTab] = useState<'all' | 'on_trip' | 'active' | 'pending_payout'>('all')
   const [modalTab, setModalTab] = useState<'ledger' | 'trips'>('ledger')
+  const [isDisbursing, setIsDisbursing] = useState(false)
 
   // Streamlined Driver Onboarding Form State
   const [newDriverForm, setNewDriverForm] = useState({
@@ -109,19 +110,26 @@ export const DeliveryTeamPage: React.FC = () => {
     setIsAccountModalOpen(true)
   }
 
-  const handlePayAndReset = () => {
-    if (!selectedRider) return
-    if (!hasRole(['admin', 'manager']) && !hasPermission('perm_rider_payout')) {
-      alert('Unauthorized: Rider disbursement requires Manager or Admin permissions.')
+  const handlePayAndReset = async () => {
+    if (!selectedRider || isDisbursing) return
+    if (!hasPermission('perm_rider_payout')) {
+      alert('Unauthorized: Rider disbursement requires Rider Payout permissions.')
       return
     }
-    payAndResetRider(selectedRider.rider_user_id)
-    setSelectedRider(prev => prev ? {
-      ...prev,
-      paid_total: prev.paid_total + prev.pending_payout,
-      pending_payout: 0,
-      net_balance: 0
-    } : null)
+    setIsDisbursing(true)
+    try {
+      const ok = await payAndResetRider(selectedRider.rider_user_id)
+      if (ok) {
+        setSelectedRider(prev => prev ? {
+          ...prev,
+          paid_total: prev.paid_total + prev.pending_payout,
+          pending_payout: 0,
+          net_balance: 0
+        } : null)
+      }
+    } finally {
+      setIsDisbursing(false)
+    }
   }
 
   const handleNameChange = (val: string) => {
@@ -214,7 +222,8 @@ export const DeliveryTeamPage: React.FC = () => {
   const riderTrips = useMemo(() => {
     if (!selectedRider) return []
     const normName = selectedRider.rider_name.toLowerCase().trim()
-    const ledger = readLocalCache<Record<string, CompactRiderTrip>>('smokey_live_cache_v4_rider_trip_ledger') || {}
+    const ledger = readLocalCache<Record<string, CompactRiderTrip>>('smokey_app_setting_v4_rider_trip_ledger') ||
+                   readLocalCache<Record<string, CompactRiderTrip>>('smokey_live_cache_v4_rider_trip_ledger') || {}
     const map = new Map<string, any>()
     Object.values(ledger).forEach((t: CompactRiderTrip) => {
       if (t && t.order_ref) {
@@ -460,7 +469,7 @@ export const DeliveryTeamPage: React.FC = () => {
         return (
           <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
             {r.pending_payout > 0 ? (
-              (hasRole(['admin', 'manager']) || hasPermission('perm_rider_payout')) ? (
+              hasPermission('perm_rider_payout') ? (
                 <Tooltip content="Audit completed trips and disburse payout">
                   <TableActionButton
                     variant="primary"
@@ -496,7 +505,7 @@ export const DeliveryTeamPage: React.FC = () => {
         title="In-House Delivery Riders"
         subtitle="Manage in-house riders, active trip assignments, earnings audits, and payout disbursements."
         actions={
-          (hasRole(['admin', 'manager', 'dispatcher']) || hasPermission('perm_rider_payout') || hasPermission('perm_shifts') || hasPermission('perm_users')) ? (
+          (hasPermission('perm_rider_payout') || hasPermission('perm_shifts') || hasPermission('perm_users')) ? (
             <Button
               variant="primary"
               onClick={() => setIsOnboardModalOpen(true)}
@@ -580,14 +589,17 @@ export const DeliveryTeamPage: React.FC = () => {
               Close
             </Button>
             {selectedRider && (selectedRider.pending_payout || 0) > 0 && (
-              (hasRole(['admin', 'manager']) || hasPermission('perm_rider_payout')) ? (
+              hasPermission('perm_rider_payout') ? (
                 <Button
                   variant="primary"
                   size="md"
                   type="button"
+                  disabled={isDisbursing}
                   onClick={handlePayAndReset}
                 >
-                  Disburse Payout ({formatNaira(selectedRider.pending_payout)})
+                  {isDisbursing
+                    ? 'Disbursing...'
+                    : `Disburse Payout (${formatNaira(selectedRider.pending_payout)})`}
                 </Button>
               ) : (
                 <span className="text-xs text-amber-600 dark:text-amber-400 font-medium px-2.5 py-1 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-md">

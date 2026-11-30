@@ -306,6 +306,36 @@ export interface PackagingReceiptTotal {
   last_received: string
 }
 
+export interface FreeShippingFeeOverride {
+  fee: number
+  zone_ids: number[]
+  areas: string[]
+}
+
+export type BadgeShape = 'pill' | 'rounded' | 'sharp' | 'slant' | 'ribbon' | 'burst'
+export type BadgeRenderMode = 'shape' | 'svg'
+
+export interface BadgeLayerConfig {
+  enabled: boolean
+  mode: BadgeRenderMode
+  name?: string
+  text?: string
+  bgColor?: string
+  textColor?: string
+  shape?: BadgeShape
+  svgMarkup?: string
+  svgSizePct?: number
+  svgColorMap?: Record<string, string>
+  x: number
+  y: number
+}
+
+export interface ProductBadgeConfig {
+  version?: 2
+  custom?: BadgeLayerConfig
+  discount?: BadgeLayerConfig
+}
+
 export interface SalesProduct {
   id: number
   sku: string
@@ -315,11 +345,13 @@ export interface SalesProduct {
   reorder_level: number
   unit_cost: number
   selling_price: number
+  compare_price?: number | null
   stock_qty: number // Total Physical On-Hand (Ready in Warmers/Chillers)
   qty_allocated: number // Reserved for orders in packaging/dispatch
   qty_available: number // Physical stock ready for instant fulfillment (stock_qty - qty_allocated)
   inventory_value: number
   is_active: number
+  category_name?: string
   // Two-Tier Inventory Pipeline (Active/Scheduled Smoking Grill Batches Buffer)
   estimated_incoming_qty?: number // Quantity currently on smoking grills or scheduled next-day
   sellable_qty?: number // Total available for sale on online storefront = max(0, stock_qty + estimated_incoming_qty - qty_allocated)
@@ -327,9 +359,41 @@ export interface SalesProduct {
   parent_name?: string
   variant_label?: string
   variant_sort_order?: number
+  short_desc?: string | null
+  badge?: string | null
+  badge_config?: ProductBadgeConfig | null
+  free_shipping?: boolean
+  free_shipping_allow_mixed_cart?: boolean
+  free_shipping_zone_mode?: 'all' | 'exclude' | 'include'
+  free_shipping_areas?: string[]
+  free_shipping_zone_ids?: number[]
+  free_shipping_fee_overrides?: FreeShippingFeeOverride[]
+  same_day_cutoff?: string | null
+  preorder_enabled?: boolean
+  preorder_open_at?: string | null
+  preorder_close_at?: string | null
+  preorder_release_date?: string | null
+  preorder_status?: string | null
+  preorder_scheduling_mode?: string | null
+  preorder_max_capacity?: number | null
+  preorder_message?: string | null
+  homepage_promo_enabled?: boolean
+  homepage_promo_headline?: string | null
+  homepage_promo_description?: string | null
+  homepage_promo_cta_label?: string | null
+  dispatch_surcharge_enabled?: boolean
+  dispatch_threshold_qty?: number | null
+  dispatch_threshold_unit?: string | null
+  dispatch_threshold_operator?: string | null
+  dispatch_fee_multiplier?: number | null
+  dispatch_fixed_surcharge?: number | null
+  dispatch_customer_message?: string | null
 }
 
 export interface DailySalesItem {
+  id?: string
+  sale_date: string
+  sale_timestamp: number
   product_id: number
   product_name: string
   sku: string
@@ -1912,6 +1976,11 @@ export interface WebsiteOrder {
   total_amount: number
   delivery_fee: number
   channel: string
+  traffic_source?: string | null
+  utm_source?: string | null
+  utm_medium?: string | null
+  utm_campaign?: string | null
+  ad_click_id?: string | null
   payment_status: 'paid' | 'pending' | 'refunded'
   payment_method?: string
   fulfillment_status: 'in_intake' | 'packaging' | 'ready_for_dispatch' | 'in_transit' | 'delivered'

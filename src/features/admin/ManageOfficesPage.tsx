@@ -182,6 +182,139 @@ const FACILITY_TYPE_OPTIONS = [
   { value: 'cold_storage', label: 'Cold-Chain Storage Unit' },
 ]
 
+interface OfficeRowActionsProps {
+  fac: FacilityOption
+  isOpen: boolean
+  isSelected: boolean
+  isPrimary: boolean
+  canConfigOffices: boolean
+  canDelete: boolean
+  onToggleMenu: () => void
+  onCloseMenu: () => void
+  onSetActive: () => void
+  onEdit: () => void
+  onDelete: () => void
+}
+
+const OfficeRowActions: React.FC<OfficeRowActionsProps> = ({
+  fac,
+  isOpen,
+  isSelected,
+  isPrimary,
+  canConfigOffices,
+  canDelete,
+  onToggleMenu,
+  onCloseMenu,
+  onSetActive,
+  onEdit,
+  onDelete,
+}) => {
+  const buttonRef = useRef<HTMLButtonElement>(null)
+
+  if (!canConfigOffices) {
+    return (
+      <span className="text-[11px] font-medium text-kumo-subtle px-2 py-1 rounded bg-kumo-canvas border border-kumo-line">
+        View Only
+      </span>
+    )
+  }
+
+  return (
+    <div className="flex items-center justify-end gap-1.5 relative">
+      {!isSelected && (
+        <Tooltip content="Set as currently active operating hub">
+          <TableActionButton
+            variant="outline"
+            onClick={(e) => {
+              e.stopPropagation()
+              onSetActive()
+            }}
+          >
+            Set Active
+          </TableActionButton>
+        </Tooltip>
+      )}
+
+      <Tooltip content="Edit office details & parameters">
+        <TableActionButton
+          variant="outline"
+          onClick={(e) => {
+            e.stopPropagation()
+            onEdit()
+          }}
+          leftIcon={<Pencil className="w-3.5 h-3.5" />}
+        >
+          Edit
+        </TableActionButton>
+      </Tooltip>
+
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation()
+          onToggleMenu()
+        }}
+        className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-kumo-tint text-kumo-subtle hover:text-kumo-strong transition-colors cursor-pointer"
+        aria-label={`Options for ${fac.name}`}
+      >
+        <MoreVertical className="w-3.5 h-3.5" />
+      </button>
+
+      <OfficeActionDropdown
+        isOpen={isOpen}
+        onClose={onCloseMenu}
+        buttonRef={buttonRef}
+      >
+        <div className="py-0.5 space-y-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMenu()
+              onEdit()
+            }}
+            className="w-full text-left px-3 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap block"
+          >
+            Edit Facility Details
+          </button>
+          {!isSelected && (
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMenu()
+                onSetActive()
+              }}
+              className="w-full text-left px-3 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap block"
+            >
+              Set Active Workspace
+            </button>
+          )}
+        </div>
+        <div className="py-0.5 pt-1">
+          <button
+            type="button"
+            disabled={isPrimary || !canDelete}
+            onClick={() => {
+              onCloseMenu()
+              onDelete()
+            }}
+            className={cn(
+              'w-full text-left px-3 py-1.5 rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap',
+              isPrimary || !canDelete
+                ? 'opacity-40 cursor-not-allowed text-zinc-400'
+                : 'text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer'
+            )}
+            title={isPrimary ? 'Default HQ cannot be deleted' : undefined}
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Remove Office</span>
+          </button>
+        </div>
+      </OfficeActionDropdown>
+    </div>
+  )
+}
+
 export const ManageOfficesPage: React.FC = () => {
   const navigate = useNavigate()
   const location = useLocation()
@@ -196,7 +329,8 @@ export const ManageOfficesPage: React.FC = () => {
     deleteFacility
   } = useWarehouse()
 
-  const { showToast } = useSmokeyOps()
+  const { showToast, hasPermission } = useSmokeyOps()
+  const canConfigOffices = hasPermission('perm_facility_config')
 
   // Route modes
   const isRegisterPage = location.pathname.includes('/offices/register') || location.pathname.includes('/offices/create')
@@ -547,107 +681,21 @@ export const ManageOfficesPage: React.FC = () => {
       key: 'actions',
       header: 'Actions',
       defaultWidth: 180,
-      accessor: (fac) => {
-        const buttonRef = useRef<HTMLButtonElement>(null)
-        const isOpen = openMenuId === fac.id
-        const isSelected = fac.id === selectedWarehouse.id
-        const isPrimary = fac.isPrimary || fac.id === INITIAL_FACILITY.id
-
-        return (
-          <div className="flex items-center justify-end gap-1.5 relative">
-            {!isSelected && (
-              <Tooltip content="Set as currently active operating hub">
-                <TableActionButton
-                  variant="outline"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    handleSetActive(fac)
-                  }}
-                >
-                  Set Active
-                </TableActionButton>
-              </Tooltip>
-            )}
-
-            <Tooltip content="Edit office details & parameters">
-              <TableActionButton
-                variant="outline"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  navigate(`/offices/edit/${fac.id}`)
-                }}
-                leftIcon={<Pencil className="w-3.5 h-3.5" />}
-              >
-                Edit
-              </TableActionButton>
-            </Tooltip>
-
-            <button
-              ref={buttonRef}
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                setOpenMenuId(isOpen ? null : fac.id)
-              }}
-              className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-kumo-tint text-kumo-subtle hover:text-kumo-strong transition-colors cursor-pointer"
-              aria-label={`Options for ${fac.name}`}
-            >
-              <MoreVertical className="w-3.5 h-3.5" />
-            </button>
-
-            <OfficeActionDropdown
-              isOpen={isOpen}
-              onClose={() => setOpenMenuId(null)}
-              buttonRef={buttonRef}
-            >
-              <div className="py-0.5 space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpenMenuId(null)
-                    navigate(`/offices/edit/${fac.id}`)
-                  }}
-                  className="w-full text-left px-3 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap block"
-                >
-                  Edit Facility Details
-                </button>
-                {!isSelected && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpenMenuId(null)
-                      handleSetActive(fac)
-                    }}
-                    className="w-full text-left px-3 py-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer transition-colors whitespace-nowrap block"
-                  >
-                    Set Active Workspace
-                  </button>
-                )}
-              </div>
-              <div className="py-0.5 pt-1">
-                <button
-                  type="button"
-                  disabled={isPrimary || facilities.length <= 1}
-                  onClick={() => {
-                    setOpenMenuId(null)
-                    setFacilityToDelete(fac)
-                  }}
-                  className={cn(
-                    'w-full text-left px-3 py-1.5 rounded-lg flex items-center gap-2 transition-colors whitespace-nowrap',
-                    isPrimary || facilities.length <= 1
-                      ? 'opacity-40 cursor-not-allowed text-zinc-400'
-                      : 'text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer'
-                  )}
-                  title={isPrimary ? 'Default HQ cannot be deleted' : undefined}
-                >
-                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Remove Office</span>
-                </button>
-              </div>
-            </OfficeActionDropdown>
-          </div>
-        )
-      },
+      accessor: (fac) => (
+        <OfficeRowActions
+          fac={fac}
+          isOpen={openMenuId === fac.id}
+          isSelected={fac.id === selectedWarehouse.id}
+          isPrimary={Boolean(fac.isPrimary || fac.id === INITIAL_FACILITY.id)}
+          canConfigOffices={canConfigOffices}
+          canDelete={facilities.length > 1}
+          onToggleMenu={() => setOpenMenuId(openMenuId === fac.id ? null : fac.id)}
+          onCloseMenu={() => setOpenMenuId(null)}
+          onSetActive={() => handleSetActive(fac)}
+          onEdit={() => navigate(`/offices/edit/${fac.id}`)}
+          onDelete={() => setFacilityToDelete(fac)}
+        />
+      ),
     },
   ]
 
@@ -655,6 +703,26 @@ export const ManageOfficesPage: React.FC = () => {
   // VIEW: REGISTER OR EDIT OFFICE PAGE (Matching ManageAccounts Profile Style)
   // =========================================================================
   if (isRegisterPage || (isEditPage && targetOffice)) {
+    if (!canConfigOffices) {
+      return (
+        <div className="max-w-xl mx-auto mt-12 p-8 rounded-2xl border border-kumo-line bg-kumo-base text-center space-y-4 shadow-xs font-sans">
+          <div className="w-11 h-11 rounded-xl bg-red-50 dark:bg-red-950/30 text-[#c0201f] flex items-center justify-center mx-auto border border-red-200 dark:border-red-900">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-kumo-strong">Facility Configuration Permission Required</h2>
+            <p className="text-[13px] text-kumo-subtle">
+              Creating or editing operating offices requires the &ldquo;Manage Operating Offices &amp; Regional Hubs&rdquo; policy.
+            </p>
+          </div>
+          <div className="pt-2">
+            <Button variant="outline" size="sm" onClick={() => navigate('/offices')}>
+              Back to Operating Offices
+            </Button>
+          </div>
+        </div>
+      )
+    }
     const isEditing = isEditPage && Boolean(targetOffice)
     const pageTitle = isEditing ? 'Edit Operating Office' : 'Register New Office / Branch'
     const pageSubtitle = isEditing
@@ -946,15 +1014,17 @@ export const ManageOfficesPage: React.FC = () => {
         title="Manage Offices & Facilities"
         subtitle="Register regional operating branches and manage multi-hub kitchen facilities across the network."
         actions={
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => navigate('/offices/register')}
-            leftIcon={<Plus className="w-4 h-4" />}
-            className="h-10 px-4 text-[13px] font-semibold shadow-xs"
-          >
-            Add New Office
-          </Button>
+          canConfigOffices ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => navigate('/offices/register')}
+              leftIcon={<Plus className="w-4 h-4" />}
+              className="h-10 px-4 text-[13px] font-semibold shadow-xs"
+            >
+              Add New Office
+            </Button>
+          ) : undefined
         }
       />
 
@@ -1013,7 +1083,7 @@ export const ManageOfficesPage: React.FC = () => {
           title="Operating Offices & Hubs"
           exportFilename="smokey-operating-offices.csv"
           enableRowSelection={true}
-          onRowClick={(fac) => navigate(`/offices/edit/${fac.id}`)}
+          onRowClick={canConfigOffices ? (fac) => navigate(`/offices/edit/${fac.id}`) : undefined}
           filterCategories={[
             {
               name: 'Facility Type',

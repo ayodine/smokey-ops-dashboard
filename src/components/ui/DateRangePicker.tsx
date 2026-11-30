@@ -1,100 +1,26 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
-import { 
+import {
   Calendar as CalendarIcon, 
   ChevronLeft, 
   ChevronRight, 
-  ChevronsUpDown, 
-  RotateCw 
+  ChevronsUpDown
 } from 'lucide-react'
+import {
+  type DateRange,
+  formatLocalDateToYMD,
+  matchesDateRange,
+  createPresetDateRange
+} from '@/lib/dateFilterUtils'
 
-export interface DateRange {
-  start: Date | null
-  end: Date | null
-  presetKey?: string
-}
-
-export const formatLocalDateToYMD = (d: Date): string => {
-  if (!d || isNaN(d.getTime())) return ''
-  const year = d.getFullYear()
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
+export type { DateRange }
+export { formatLocalDateToYMD }
 
 export const isWithinDateRange = (
   rawDate: string | Date | null | undefined, 
   range: DateRange | null | undefined
-): boolean => {
-  if (!range || !range.presetKey || range.presetKey === 'all') {
-    if (!range?.start && !range?.end) return true
-  }
-  if (!rawDate) return false
-  const itemDate = new Date(rawDate)
-  const isStandardDateString = typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}/.test(rawDate.trim())
-  if (isNaN(itemDate.getTime()) && !isStandardDateString) return false
-
-  let itemYMD = ''
-  if (typeof rawDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawDate.trim())) {
-    itemYMD = rawDate.trim()
-  } else if (!isNaN(itemDate.getTime())) {
-    itemYMD = formatLocalDateToYMD(itemDate)
-  } else if (isStandardDateString) {
-    itemYMD = String(rawDate).trim().substring(0, 10)
-  }
-
-  // If explicit start and/or end dates are provided (custom range or range bounds)
-  if (range.presetKey === 'custom' || range.start || range.end) {
-    if (!itemYMD) return false
-    if (range.start) {
-      const startYMD = formatLocalDateToYMD(range.start)
-      if (itemYMD < startYMD) return false
-    }
-    if (range.end) {
-      const endYMD = formatLocalDateToYMD(range.end)
-      if (itemYMD > endYMD) return false
-    }
-    return true
-  }
-
-  const now = new Date()
-  const nowTime = now.getTime()
-  const itemTime = itemDate.getTime()
-
-  if (range.presetKey === 'today') {
-    return itemYMD === formatLocalDateToYMD(now)
-  }
-  if (range.presetKey === 'yesterday') {
-    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
-    return itemYMD === formatLocalDateToYMD(yesterday)
-  }
-  if (range.presetKey === 'month') {
-    return itemDate.getMonth() === now.getMonth() && itemDate.getFullYear() === now.getFullYear()
-  }
-  if (range.presetKey === '30m') {
-    return itemTime >= nowTime - 30 * 60 * 1000
-  }
-  if (range.presetKey === '1h') {
-    return itemTime >= nowTime - 60 * 60 * 1000
-  }
-  if (range.presetKey === '6h') {
-    return itemTime >= nowTime - 6 * 60 * 60 * 1000
-  }
-  if (range.presetKey === '12h') {
-    return itemTime >= nowTime - 12 * 60 * 60 * 1000
-  }
-  if (range.presetKey === '24h') {
-    return itemTime >= nowTime - 24 * 60 * 60 * 1000
-  }
-  if (range.presetKey === '7d' || range.presetKey === '7days') {
-    return itemTime >= nowTime - 7 * 24 * 60 * 60 * 1000
-  }
-  if (range.presetKey === '30d' || range.presetKey === '30days') {
-    return itemTime >= nowTime - 30 * 24 * 60 * 60 * 1000
-  }
-  return true
-}
+): boolean => matchesDateRange(rawDate, range)
 
 export interface DateRangePickerProps {
   value?: DateRange
@@ -152,13 +78,29 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
 
   // Sync with value prop if provided
   useEffect(() => {
-    if (value) {
-      if (value.start) {
-        setStartDate(value.start)
-        setViewDate(value.start)
+    if (!value) return
+    const nextPreset = value.presetKey || (value.start || value.end ? 'custom' : 'all')
+    setActivePreset(nextPreset)
+
+    if (value.start && value.end) {
+      setStartDate(value.start)
+      setEndDate(value.end)
+      setViewDate(value.start)
+    } else if (nextPreset !== 'all' && nextPreset !== 'custom') {
+      const presetRange = createPresetDateRange(nextPreset)
+      if (presetRange.start && presetRange.end) {
+        setStartDate(presetRange.start)
+        setEndDate(presetRange.end)
+        setViewDate(presetRange.start)
       }
-      if (value.end) setEndDate(value.end)
-      if (value.presetKey) setActivePreset(value.presetKey)
+    } else if (value.start) {
+      setStartDate(value.start)
+      setEndDate(value.start)
+      setViewDate(value.start)
+    } else if (value.end) {
+      setStartDate(value.end)
+      setEndDate(value.end)
+      setViewDate(value.end)
     }
   }, [value])
 
@@ -272,60 +214,12 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
       return
     }
 
-    if (presetId === 'today') {
-      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-      const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999)
-      setStartDate(start)
-      setEndDate(end)
-      onChange?.({
-        start,
-        end,
-        presetKey: 'today'
-      })
-      setIsOpen(false)
-      return
-    }
-
-    if (presetId === 'yesterday') {
-      const y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
-      const start = new Date(y.getFullYear(), y.getMonth(), y.getDate(), 0, 0, 0, 0)
-      const end = new Date(y.getFullYear(), y.getMonth(), y.getDate(), 23, 59, 59, 999)
-      setStartDate(start)
-      setEndDate(end)
-      onChange?.({
-        start,
-        end,
-        presetKey: 'yesterday'
-      })
-      setIsOpen(false)
-      return
-    }
-
-    if (presetId === 'month') {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0)
-      const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()
-      const end = new Date(now.getFullYear(), now.getMonth(), lastDay, 23, 59, 59, 999)
-      setStartDate(start)
-      setEndDate(end)
-      onChange?.({
-        start,
-        end,
-        presetKey: 'month'
-      })
-      setIsOpen(false)
-      return
-    }
-
-    const preset = PRESETS.find(p => p.id === presetId)
-    if (preset) {
-      const start = new Date(now.getTime() - preset.durationHours * 60 * 60 * 1000)
-      setStartDate(start)
-      setEndDate(now)
-      onChange?.({
-        start,
-        end: now,
-        presetKey: preset.id
-      })
+    const nextRange = createPresetDateRange(presetId, now)
+    if (nextRange.start && nextRange.end) {
+      setStartDate(nextRange.start)
+      setEndDate(nextRange.end)
+      setViewDate(nextRange.start)
+      onChange?.(nextRange)
       setIsOpen(false)
     }
   }
@@ -334,10 +228,18 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
     setIsSelectingEnd(false)
     setHoverDate(null)
     setIsOpen(false)
+    if (activePreset === 'all') {
+      onChange?.({
+        start: null,
+        end: null,
+        presetKey: 'all'
+      })
+      return
+    }
     onChange?.({
       start: startDate,
       end: endDate,
-      presetKey: activePreset === 'all' ? 'all' : (activePreset === 'custom' ? 'custom' : activePreset)
+      presetKey: activePreset === 'custom' ? 'custom' : activePreset
     })
   }
 

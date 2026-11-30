@@ -6,14 +6,19 @@ import { KumoTabs } from '@/components/ui/KumoTabs'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
 import { TableActionButton } from '@/components/ui/TableActionButton'
 import { Button } from '@/components/ui/Button'
+import { ActionMenu } from '@/components/ui/ActionMenu'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/Input'
 import { SingleDatePicker } from '@/components/ui/SingleDatePicker'
 import { DateTimePicker } from '@/components/ui/DateTimePicker'
 import { StatusBadge, BadgeStatus } from '@/components/ui/Badge'
+import { TrafficSourceBadge, TrafficSourceIcon } from '@/components/ui/TrafficSourceBadge'
+import { type DateRange } from '@/components/ui/DateRangePicker'
+import { resolveDateRangeBounds, formatDateRangeLabel } from '@/lib/dateFilterUtils'
+import { parseOrderAttribution } from '@/lib/cartAttribution'
 import { useSmokeyOps, getOfficeOpeningHourForDate, OPS_FRESH_START_CUTOFF, resolveOrderItemsSummary } from '@/context/SmokeyOpsContext'
 import { supabase } from '@/lib/supabase'
-import { OrderQueries, OrderSyncManager, type OrderCursor, type WebsiteOrdersKPISummary } from '@/services/orders'
+import { OrderQueries, OrderSyncManager, type OrderCursor, type WebsiteOrdersKPISummary, type OrderTrafficSourceFilter } from '@/services/orders'
 import { SEED_WEBSITE_ORDERS } from '@/lib/smokeyData'
 import { formatNaira, formatDate, cleanOrderNotes, parseOrderNotes, cn } from '@/lib/utils'
 import {
@@ -43,7 +48,10 @@ import {
   Package,
   Printer,
   Volume2,
-  VolumeX
+  VolumeX,
+  Globe,
+  Store,
+  Filter
 } from 'lucide-react'
 import { playOrderRingtone5s, stopOrderRingtone, isOrderRingtonePlaying } from '@/lib/notificationAudio'
 import { getCanonicalOrderRef, extractNumericOrderId, deduplicateByOrderRef } from '@/lib/orderCanonical'
@@ -60,6 +68,11 @@ export interface WebsiteOrder {
   total_amount: number
   delivery_fee: number
   channel: string
+  traffic_source?: string | null
+  utm_source?: string | null
+  utm_medium?: string | null
+  utm_campaign?: string | null
+  ad_click_id?: string | null
   payment_status: 'paid' | 'pending' | 'refunded'
   payment_method?: string
   fulfillment_status: 'in_intake' | 'packaging' | 'ready_for_dispatch' | 'in_transit' | 'delivered'
@@ -147,6 +160,11 @@ export const mapSupabaseOrderToWebsiteOrder = (raw: any): WebsiteOrder => {
     total_amount: Number(raw.total) || 0,
     delivery_fee: Number(raw.delivery_fee) || 0,
     channel,
+    traffic_source: raw.traffic_source || null,
+    utm_source: raw.utm_source || null,
+    utm_medium: raw.utm_medium || null,
+    utm_campaign: raw.utm_campaign || null,
+    ad_click_id: raw.ad_click_id || null,
     payment_status: isPaid ? 'paid' : (raw.status === 'cancelled' ? 'refunded' : 'pending'),
     payment_method: raw.payment_method || raw.payment_channel || 'Paystack',
     fulfillment_status,
@@ -522,7 +540,8 @@ export const WebsiteOrdersPage: React.FC = () => {
     currentAccount
   } = useSmokeyOps()
   const canViewKPIs = hasPermission('perm_orders_kpi_view')
-  const canManagePOS = currentAccount?.role === 'admin' || hasPermission('perm_pos_manage') || hasPermission('perm_orders_status')
+  const canManagePOS = hasPermission('perm_pos_manage') || hasPermission('perm_orders_status')
+  const canExportOrders = hasPermission('perm_orders_export')
   const [loading] = useState<boolean>(false)
   const [activeTab, setActiveTab] = useState<'all' | 'walkin_pos' | 'intake' | 'packaging' | 'transit' | 'delivered'>('all')
   const [selectedOrder, setSelectedOrder] = useState<WebsiteOrder | null>(null)
@@ -559,6 +578,14 @@ export const WebsiteOrdersPage: React.FC = () => {
   const searchContainerRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
 
+  // Filters, Date Range & Server Sorting State
+  const [trafficSourceFilter, setTrafficSourceFilter] = useState<OrderTrafficSourceFilter>('all')
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
+  const [sortKey, setSortKey] = useState<string | undefined>('created_at')
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc')
+
+  const resolvedDateBounds = useMemo(() => resolveDateRangeBounds(dateRange), [dateRange])
+
   // Server-Side KPI & Pagination State (Authoritative across 11,000+ orders)
   const [kpiSummary, setKpiSummary] = useState<WebsiteOrdersKPISummary>({
     total_orders: 0,
@@ -580,26 +607,36 @@ export const WebsiteOrdersPage: React.FC = () => {
   const fetchKpis = React.useCallback(async () => {
     setIsKpiLoading(true)
     try {
-      const summary = await OrderQueries.getWebsiteOrdersKPIs()
+      const summary = await OrderQueries.getWebsiteOrdersKPIs(
+        resolvedDateBounds
+          ? { fromIso: resolvedDateBounds.fromIso, toIso: resolvedDateBounds.toIso }
+          : undefined
+      )
       setKpiSummary(summary)
     } catch (err) {
       console.warn('Failed to fetch website orders KPIs:', err)
     } finally {
       setIsKpiLoading(false)
     }
-  }, [])
+  }, [resolvedDateBounds])
 
   useEffect(() => {
     fetchKpis()
   }, [fetchKpis])
 
-  // Fetch Server-Paginated Orders matching activeTab, search, and page
+  // Fetch Server-Paginated Orders matching activeTab, traffic source, date range, sort, search, and page
   const fetchPage = React.useCallback(async () => {
     setIsPageLoading(true)
     try {
       const res = await OrderQueries.getWebsiteOrdersPage({
         tab: activeTab,
         search: searchQuery.trim() || undefined,
+        trafficSource: trafficSourceFilter,
+        dateRange: resolvedDateBounds
+          ? { fromIso: resolvedDateBounds.fromIso, toIso: resolvedDateBounds.toIso }
+          : undefined,
+        sortBy: sortKey,
+        sortDirection,
         page: currentPage,
         limit: itemsPerPage
       })
@@ -611,7 +648,7 @@ export const WebsiteOrdersPage: React.FC = () => {
     } finally {
       setIsPageLoading(false)
     }
-  }, [activeTab, searchQuery, currentPage, itemsPerPage])
+  }, [activeTab, searchQuery, trafficSourceFilter, resolvedDateBounds, sortKey, sortDirection, currentPage, itemsPerPage])
 
   useEffect(() => {
     fetchPage()
@@ -911,6 +948,7 @@ export const WebsiteOrdersPage: React.FC = () => {
       key: 'items',
       header: 'Items Ordered',
       defaultWidth: 260,
+      sortable: false,
       accessor: (o) => (
         <div>
           <span className="text-xs font-medium text-kumo-strong line-clamp-1">
@@ -922,6 +960,16 @@ export const WebsiteOrdersPage: React.FC = () => {
         </div>
       ),
       sortValue: (o) => o.items_summary
+    },
+    {
+      key: 'traffic_source',
+      header: 'Traffic Source',
+      defaultWidth: 185,
+      accessor: (o) => {
+        const attr = parseOrderAttribution(o)
+        return <TrafficSourceBadge attribution={attr} />
+      },
+      sortValue: (o) => parseOrderAttribution(o).badgeText
     },
     {
       key: 'address',
@@ -1004,6 +1052,7 @@ export const WebsiteOrdersPage: React.FC = () => {
       key: 'actions',
       header: 'Actions',
       defaultWidth: 140,
+      sortable: false,
       accessor: (o) => (
         <div className="flex items-center gap-2">
           <TableActionButton
@@ -1018,6 +1067,35 @@ export const WebsiteOrdersPage: React.FC = () => {
     }
   ]
 
+  const trafficSourceOptions = useMemo(() => [
+    { value: 'all', label: 'All Traffic Sources', icon: <Filter className="w-3.5 h-3.5 text-zinc-500 shrink-0" /> },
+    { value: 'instagram', label: 'Instagram (All)', icon: <TrafficSourceIcon platform="Instagram" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'instagram_link', label: 'Instagram (Bio/Link)', icon: <TrafficSourceIcon platform="Instagram" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'instagram_ad', label: 'Instagram Ad', icon: <TrafficSourceIcon platform="Instagram" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'facebook', label: 'Facebook (All)', icon: <TrafficSourceIcon platform="Facebook" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'facebook_ad', label: 'Facebook Ad', icon: <TrafficSourceIcon platform="Facebook" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'facebook_organic', label: 'Facebook (Organic)', icon: <TrafficSourceIcon platform="Facebook" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'whatsapp', label: 'WhatsApp', icon: <TrafficSourceIcon platform="WhatsApp" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'google', label: 'Google Search', icon: <TrafficSourceIcon platform="Google" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'snapchat_ad', label: 'Snapchat Ad', icon: <TrafficSourceIcon platform="Snapchat" className="w-3.5 h-3.5 shrink-0" /> },
+    { value: 'walkin_pos', label: 'Walk-in POS', icon: <Store className="w-3.5 h-3.5 text-zinc-600 shrink-0" /> },
+    { value: 'direct', label: 'Direct / Website Storefront', icon: <Globe className="w-3.5 h-3.5 text-zinc-500 shrink-0" /> },
+  ], [])
+
+  const activeTrafficSourceLabel = trafficSourceOptions.find(opt => opt.value === trafficSourceFilter)?.label || 'All Traffic Sources'
+  const isDateFilterActive = Boolean(
+    resolvedDateBounds || (dateRange.presetKey && dateRange.presetKey !== 'all')
+  )
+  const hasAnyActiveFilter = Boolean(searchQuery.trim()) || trafficSourceFilter !== 'all' || isDateFilterActive
+
+  const handleResetFilters = () => {
+    setSearchQuery('')
+    setTrafficSourceFilter('all')
+    setDateRange({ start: null, end: null, presetKey: 'all' })
+    setCurrentPage(1)
+    setIsSearchOpen(false)
+  }
+
   return (
     <div className="space-y-6 pb-12 font-sans">
       {/* 1. Page Header */}
@@ -1026,33 +1104,34 @@ export const WebsiteOrdersPage: React.FC = () => {
         subtitle="Manage all customer orders across Website Storefront and Walk-in POS, track payment confirmation, and monitor live kitchen-to-doorstep dispatch."
         actions={
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleToggleTestRingtone}
-              leftIcon={isPlayingRingtone ? <VolumeX className="w-4 h-4 text-rose-500 animate-pulse" /> : <Volume2 className="w-4 h-4 text-zinc-500" />}
-              className="h-10 px-3.5 text-sm font-medium shadow-xs cursor-pointer"
-              title="Test the 5-second incoming order notification ringtone"
-            >
-              {isPlayingRingtone ? 'Stop Ringtone' : 'Test Ringtone (5s)'}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate('/overview')}
-              leftIcon={<ExternalLink className="w-4 h-4 text-blue-600" />}
-              className="h-10 px-4 text-sm font-medium shadow-xs"
-              title="View the live interactive Order Tracking Diagram on Overview"
-            >
-              Order Flow Diagram
-            </Button>
+            <ActionMenu
+              label="Actions"
+              size="md"
+              items={[
+                {
+                  id: 'order-flow-diagram',
+                  label: 'Order Flow Diagram',
+                  description: 'Open the live interactive pipeline on Overview',
+                  icon: <ExternalLink className="w-4 h-4 text-[#c0201f]" />,
+                  onClick: () => navigate('/overview'),
+                },
+                {
+                  id: 'test-ringtone',
+                  label: isPlayingRingtone ? 'Stop Ringtone' : 'Test Ringtone (5s)',
+                  description: 'Preview incoming order alert sound',
+                  icon: isPlayingRingtone
+                    ? <VolumeX className="w-4 h-4 text-rose-500 animate-pulse" />
+                    : <Volume2 className="w-4 h-4" />,
+                  onClick: handleToggleTestRingtone,
+                },
+              ]}
+            />
             <Button
               variant="primary"
-              size="sm"
+              size="md"
               onClick={handleRefreshAll}
               disabled={isRefreshing}
               leftIcon={<RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />}
-              className="h-10 px-4 text-sm font-medium shadow-xs"
             >
               {isRefreshing ? 'Refreshing...' : 'Refresh Live Orders'}
             </Button>
@@ -1133,27 +1212,38 @@ export const WebsiteOrdersPage: React.FC = () => {
       </div>
 
       {/* Active Query Filter Pill — Clean Desaturated Grey */}
-      {searchQuery.trim() && (
-        <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 font-sans shadow-2xs">
-          <span className="flex items-center gap-1.5">
-            <span>Showing results filtered across sales database for:</span>
-            <strong className="underline underline-offset-2 font-semibold text-zinc-900 dark:text-zinc-100">"{searchQuery.trim()}"</strong>
+      {hasAnyActiveFilter && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200 dark:border-zinc-700 text-xs text-zinc-700 dark:text-zinc-300 font-sans shadow-2xs">
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span>Filtered across orders database:</span>
+            {searchQuery.trim() && (
+              <strong className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-semibold text-zinc-900 dark:text-zinc-100">
+                Search: &ldquo;{searchQuery.trim()}&rdquo;
+              </strong>
+            )}
+            {trafficSourceFilter !== 'all' && (
+              <strong className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-semibold text-zinc-900 dark:text-zinc-100">
+                Source: {activeTrafficSourceLabel}
+              </strong>
+            )}
+            {isDateFilterActive && (
+              <strong className="px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 font-semibold text-zinc-900 dark:text-zinc-100">
+                Date: {formatDateRangeLabel(dateRange)}
+              </strong>
+            )}
             <span className="text-[11px] text-zinc-500 font-mono">({serverTotalCount.toLocaleString()} orders found)</span>
           </span>
           <button
-            onClick={() => {
-              setSearchQuery('')
-              setCurrentPage(1)
-              setIsSearchOpen(false)
-            }}
-            className="text-xs font-semibold hover:underline flex items-center gap-1 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+            type="button"
+            onClick={handleResetFilters}
+            className="text-xs font-semibold hover:underline flex items-center gap-1 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
           >
-            Reset Search Filter
+            Clear Filters
           </button>
         </div>
       )}
 
-      {/* 4. DataTable with Unified Search Slot, Category filters, and Full Order Data */}
+      {/* 4. DataTable with Unified Search Slot, Traffic Source & Date filters, and Full-DB Server Sorting */}
       <DataTable
         data={displayOrders}
         keyExtractor={(o) => getCanonicalOrderRef(o)}
@@ -1161,6 +1251,7 @@ export const WebsiteOrdersPage: React.FC = () => {
         onRowClick={handleOpenDetails}
         tableId="website_orders_table"
         exportFilename="website_orders.csv"
+        enableExport={canExportOrders}
         serverTotalCount={serverTotalCount}
         currentPage={currentPage}
         onPageChange={setCurrentPage}
@@ -1168,11 +1259,36 @@ export const WebsiteOrdersPage: React.FC = () => {
           setItemsPerPage(limit)
           setCurrentPage(1)
         }}
+        filterCategories={[
+          {
+            name: 'Traffic Source',
+            key: 'traffic_source',
+            options: trafficSourceOptions,
+            activeValue: trafficSourceFilter,
+            onChange: (val) => {
+              setTrafficSourceFilter(val as OrderTrafficSourceFilter)
+              setCurrentPage(1)
+            },
+          },
+        ]}
+        dateRange={dateRange}
+        onDateRangeChange={(range) => {
+          setDateRange(range)
+          setCurrentPage(1)
+        }}
+        externalDateFilter={true}
+        sortKey={sortKey}
+        sortDirection={sortDirection}
+        onSortChange={(nextKey, nextDir) => {
+          setSortKey(nextKey || 'created_at')
+          setSortDirection(nextDir)
+          setCurrentPage(1)
+        }}
         isLoading={isPageLoading}
         itemsPerPageOptions={[10, 25, 50, 100]}
         emptyMessage={
-          searchQuery.trim()
-            ? `No orders found matching "${searchQuery}". Check spelling or search by Order ID (e.g. SHD-00002) or phone.`
+          hasAnyActiveFilter
+            ? `No orders found matching your active filters${trafficSourceFilter !== 'all' ? ` (${activeTrafficSourceLabel})` : ''}${isDateFilterActive ? ` for ${formatDateRangeLabel(dateRange)}` : ''}. Try broadening or clearing your filters.`
             : "Live storefront orders will stream here in real time as customers order. Search by Customer Name, Order ID, or Phone above to view any historical record."
         }
         customSearchSlot={

@@ -57,7 +57,7 @@ export interface RoleConfig {
 export interface SystemPermissionItem {
   id: string
   label: string
-  category: 'Administration' | 'Finance' | 'Production' | 'Packaging' | 'Inventory' | 'Logistics' | 'Sales'
+  category: 'Administration' | 'Finance' | 'Production' | 'Packaging' | 'Inventory' | 'Logistics' | 'Sales' | 'Promo'
   description: string
   pageRoute?: string
 }

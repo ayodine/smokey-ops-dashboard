@@ -27,7 +27,8 @@ import {
 } from 'lucide-react'
 
 export const DeliverySchedulePage: React.FC = () => {
-  const { scheduledOrders, startScheduledOrder, autoReleaseDuePreOrders } = useSmokeyOps()
+  const { scheduledOrders, startScheduledOrder, autoReleaseDuePreOrders, hasPermission } = useSmokeyOps()
+  const canEditSchedule = hasPermission('perm_schedule_edit')
   const [activeTab, setActiveTab] = useState<'all' | 'ready' | 'queued'>('all')
   const [releaseFeedback, setReleaseFeedback] = useState<string | null>(null)
   const [dateRange, setDateRange] = useState<DateRange | null>(null)
@@ -167,7 +168,7 @@ export const DeliverySchedulePage: React.FC = () => {
                 <ArrowUpRight className="w-3 h-3 text-zinc-500 opacity-60 group-hover:opacity-100 transition-opacity" />
               </Link>
             </Tooltip>
-          ) : (
+          ) : canEditSchedule ? (
             <Tooltip content="Send scheduled order to packaging queue">
               <TableActionButton
                 variant="primary"
@@ -178,7 +179,7 @@ export const DeliverySchedulePage: React.FC = () => {
                 Send to Packaging
               </TableActionButton>
             </Tooltip>
-          )}
+          ) : null}
         </div>
       ),
     },
@@ -190,15 +191,17 @@ export const DeliverySchedulePage: React.FC = () => {
         title="Delivery Schedule & Pre-Orders"
         subtitle="Multi-day delivery scheduling for advance corporate lunches, weekend feast pre-orders, and event bulk deliveries."
         actions={
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleAutoReleaseAll}
-            leftIcon={<Play className="w-4 h-4 fill-current" />}
-            className="h-9 px-3 text-xs font-medium shadow-xs"
-          >
-            Send Due Orders to Packaging
-          </Button>
+          canEditSchedule ? (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={handleAutoReleaseAll}
+              leftIcon={<Play className="w-4 h-4 fill-current" />}
+              className="h-9 px-3 text-xs font-medium shadow-xs"
+            >
+              Send Due Orders to Packaging
+            </Button>
+          ) : undefined
         }
       />
 
@@ -280,7 +283,7 @@ export const DeliverySchedulePage: React.FC = () => {
               >
                 Close
               </Button>
-              {selectedScheduledOrder.order_status === 'payment_confirmed' && (
+              {selectedScheduledOrder.order_status === 'payment_confirmed' && canEditSchedule && (
                 <Button
                   variant="primary"
                   size="md"

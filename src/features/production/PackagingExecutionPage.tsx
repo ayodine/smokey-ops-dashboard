@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react'
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { PackagingQueueOrder, PackagingMaterialDaily } from '@/lib/smokeyData'
 import { getCanonicalOrderRef, extractNumericOrderId, deduplicateByOrderRef } from '@/lib/orderCanonical'
@@ -74,6 +74,7 @@ export const PackagingExecutionPage: React.FC = () => {
     storePickups,
     packagingProducts,
     packagingMaterialsDaily,
+    hasHydratedOrders,
     startPackagingOrder,
     confirmPackagingOrder,
     addPackagingQueueOrder,
@@ -139,11 +140,16 @@ export const PackagingExecutionPage: React.FC = () => {
   const [historyTotalCount, setHistoryTotalCount] = useState(0)
   const [serverHistoryOrders, setServerHistoryOrders] = useState<PackagingQueueOrder[]>([])
   const [isHistoryLoading, setIsHistoryLoading] = useState(false)
+  const [hasLoadedHistory, setHasLoadedHistory] = useState(false)
   const [historySearch, setHistorySearch] = useState('')
+  const hasLoadedHistoryRef = useRef(false)
+  const prevTabRef = useRef<'ready' | 'daily' | 'history'>('ready')
 
-  const fetchHistoryPage = useCallback(async () => {
-    if (activeTab !== 'history') return
-    setIsHistoryLoading(true)
+  const fetchHistoryPage = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent)
+    if (!silent) {
+      setIsHistoryLoading(true)
+    }
     try {
       const res = await OrderQueries.getPackagedOrdersPage({
         search: historySearch.trim() || undefined,
@@ -153,19 +159,34 @@ export const PackagingExecutionPage: React.FC = () => {
       const mapped = res.items.map(mapAuthoritativeToPackagingOrder)
       setServerHistoryOrders(mapped)
       setHistoryTotalCount(res.totalCount)
+      hasLoadedHistoryRef.current = true
+      setHasLoadedHistory(true)
     } catch (err) {
       console.warn('Error fetching packaged orders page:', err)
+      hasLoadedHistoryRef.current = true
+      setHasLoadedHistory(true)
     } finally {
-      setIsHistoryLoading(false)
+      if (!silent) {
+        setIsHistoryLoading(false)
+      }
     }
-  }, [activeTab, historySearch, historyPage])
+  }, [historySearch, historyPage])
 
   useEffect(() => {
-    fetchHistoryPage()
-  }, [fetchHistoryPage])
+    const tabChangedToHistory = prevTabRef.current !== 'history' && activeTab === 'history'
+    prevTabRef.current = activeTab
 
-  // Real-time synchronization for packaged history orders
+    if (activeTab === 'history') {
+      fetchHistoryPage({ silent: tabChangedToHistory && hasLoadedHistoryRef.current })
+    } else if (!hasLoadedHistoryRef.current) {
+      // Prefetch page 1 + total count on mount so KPI badge is accurate and tab switch never flashes empty
+      fetchHistoryPage({ silent: true })
+    }
+  }, [activeTab, fetchHistoryPage])
+
+  // Real-time synchronization for packaged history orders (debounced & silent so rows never flash)
   useEffect(() => {
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null
     const unsubscribe = OrderSyncManager.subscribe((event) => {
       if (
         event.event === 'order.updated' ||
@@ -173,10 +194,17 @@ export const PackagingExecutionPage: React.FC = () => {
         event.event === 'order.created' ||
         event.event === 'order.deleted'
       ) {
-        fetchHistoryPage()
+        if (debounceTimer) clearTimeout(debounceTimer)
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null
+          fetchHistoryPage({ silent: true })
+        }, 400)
       }
     })
-    return () => unsubscribe()
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      unsubscribe()
+    }
   }, [fetchHistoryPage])
 
   // Filter queues with defensive invariant: any order already packaged/dispatched on the Logistics Board or collected/ready at Store Pickup Counter cannot appear in Ready/In-Packaging
@@ -482,7 +510,7 @@ export const PackagingExecutionPage: React.FC = () => {
         />
         <MetricCard
           title="Packed Orders"
-          value={historyOrders.length}
+          value={historyTotalCount}
           description="Handed over to dispatch queue"
           icon={<CheckCircle2 className="w-4 h-4 text-blue-500" />}
         />
@@ -494,7 +522,12 @@ export const PackagingExecutionPage: React.FC = () => {
           activeTab={activeTab}
           onChange={(val) => {
             setActiveTab(val as any)
-            if (val === 'history') setHistoryPage(1)
+            if (val === 'history') {
+              setHistoryPage(1)
+              if (!hasLoadedHistoryRef.current) {
+                setIsHistoryLoading(true)
+              }
+            }
           }}
           tabs={[
             { id: 'ready', label: 'Orders to Pack', badge: readyOrders.length },
@@ -511,6 +544,7 @@ export const PackagingExecutionPage: React.FC = () => {
             data={readyOrders}
             keyExtractor={(o) => getCanonicalOrderRef(o)}
             columns={readyColumns}
+            isLoading={!hasHydratedOrders && readyOrders.length === 0}
             searchable={true}
             searchPlaceholder="Search order ref or customer..."
             title="Order Ready for Pack"
@@ -548,7 +582,7 @@ export const PackagingExecutionPage: React.FC = () => {
               serverTotalCount={historyTotalCount}
               currentPage={historyPage}
               onPageChange={setHistoryPage}
-              isLoading={isHistoryLoading}
+              isLoading={isHistoryLoading || !hasLoadedHistory}
               itemsPerPageOptions={[10, 25, 50, 100]}
               emptyMessage="Packaged orders handed over to dispatch will appear here."
             />

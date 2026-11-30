@@ -75,8 +75,9 @@ import { formatLocalDateToYMD } from '@/components/ui/DateRangePicker'
 import { formatNaira } from '@/lib/utils'
 import { playAlertChime, sendDesktopNotification, stopOrderRingtone, isUserSignedInAndOnDashboard } from '@/lib/notificationAudio'
 import { getCanonicalOrderRef, extractNumericOrderId, deduplicateByOrderRef, isStorePickupOrder } from '@/lib/orderCanonical'
-import { OrderRepository, OrderCache, OrderSyncManager, OrderLifecycleService } from '@/services/orders'
+import { OrderRepository, OrderQueries, OrderCache, OrderSyncManager, OrderLifecycleService } from '@/services/orders'
 import { resolveProductVariantMeta, matchOrderItemToSalesProduct } from '@/lib/productVariants'
+import { aggregateDailySalesByDate } from '@/lib/dailySales'
 
 export interface LiveSalesProduct extends SalesProduct {
   image?: string | null
@@ -96,32 +97,72 @@ export const mapSupabaseProductToSalesProduct = (p: any, existingOpsProduct?: an
       } : {}),
     }
   }
-  // Standalone Ops Stock: Never adopt storefront products.stock as ops stock.
-  // Use existing ops stock if available, or p.stock_qty if p is an internal ops product, defaulting to 0.
-  const stock = Number(existingOpsProduct?.stock_qty ?? p.stock_qty ?? 0)
+  // Make live Supabase `products` row authoritative over local cache
+  const stock = Number(p.stock ?? p.stock_qty ?? existingOpsProduct?.stock_qty ?? 0)
   const price = Number(p.price ?? p.selling_price ?? existingOpsProduct?.selling_price ?? 0)
-  const cost = Number(existingOpsProduct?.unit_cost ?? p.cost_price ?? p.unit_cost ?? Math.round(price * 0.45))
-  const reorder = Number(existingOpsProduct?.reorder_level ?? p.reorder_level ?? 10)
+  const cost = Number(p.cost_price ?? p.unit_cost ?? existingOpsProduct?.unit_cost ?? Math.round(price * 0.45))
+  const reorder = Number(p.reorder_level ?? existingOpsProduct?.reorder_level ?? 10)
   const allocated = Number(existingOpsProduct?.qty_allocated ?? p.qty_allocated ?? 0)
   const available = Math.max(0, stock - allocated)
   const vMeta = resolveProductVariantMeta(p)
 
   return {
     id: p.id,
-    sku: existingOpsProduct?.sku || p.sku || `SMK-${String(p.id).padStart(4, '0')}`,
+    sku: p.sku || existingOpsProduct?.sku || `SMK-${String(p.id).padStart(4, '0')}`,
     name: p.name,
     product_type: 'sales',
-    unit: existingOpsProduct?.unit || p.unit || 'unit',
+    unit: p.unit || existingOpsProduct?.unit || 'portion',
     reorder_level: reorder,
     unit_cost: cost,
     selling_price: price,
+    compare_price: p.compare_price != null ? Number(p.compare_price) : (existingOpsProduct?.compare_price ?? null),
     stock_qty: stock,
     qty_allocated: allocated,
     qty_available: available,
     inventory_value: stock * price,
     is_active: p.is_active !== false && p.is_active !== 0 ? 1 : 0,
     image: p.image || existingOpsProduct?.image || null,
-    category_name: p.category_id || p.category_name || existingOpsProduct?.category_name || 'Product',
+    category_name: 'category_id' in p ? (p.category_id ?? '') : (p.category_name ?? existingOpsProduct?.category_name ?? ''),
+    short_desc: p.short_desc ?? existingOpsProduct?.short_desc ?? null,
+    badge: p.badge ?? existingOpsProduct?.badge ?? null,
+    badge_config:
+      p.badge_config && typeof p.badge_config === 'object'
+        ? p.badge_config
+        : (existingOpsProduct?.badge_config ?? {}),
+    free_shipping: Boolean(p.free_shipping ?? existingOpsProduct?.free_shipping),
+    free_shipping_allow_mixed_cart: Boolean(p.free_shipping_allow_mixed_cart ?? existingOpsProduct?.free_shipping_allow_mixed_cart),
+    free_shipping_zone_mode: (p.free_shipping_zone_mode ?? existingOpsProduct?.free_shipping_zone_mode ?? 'all') as 'all' | 'exclude' | 'include',
+    free_shipping_areas: Array.isArray(p.free_shipping_areas) ? p.free_shipping_areas : (existingOpsProduct?.free_shipping_areas ?? []),
+    free_shipping_zone_ids: Array.isArray(p.free_shipping_zone_ids) ? p.free_shipping_zone_ids.map(Number) : (existingOpsProduct?.free_shipping_zone_ids ?? []),
+    free_shipping_fee_overrides: Array.isArray(p.free_shipping_fee_overrides)
+      ? p.free_shipping_fee_overrides
+          .filter((r: any) => r && Number.isFinite(Number(r.fee)) && Number(r.fee) >= 0)
+          .map((r: any) => ({
+            fee: Number(r.fee),
+            zone_ids: Array.isArray(r.zone_ids) ? r.zone_ids.map(Number).filter(Number.isFinite) : [],
+            areas: Array.isArray(r.areas) ? r.areas.map((a: unknown) => String(a || '').toLowerCase().trim()).filter(Boolean) : [],
+          }))
+      : (existingOpsProduct?.free_shipping_fee_overrides ?? []),
+    same_day_cutoff: p.same_day_cutoff ?? existingOpsProduct?.same_day_cutoff ?? null,
+    preorder_enabled: Boolean(p.preorder_enabled ?? existingOpsProduct?.preorder_enabled),
+    preorder_open_at: p.preorder_open_at ?? existingOpsProduct?.preorder_open_at ?? null,
+    preorder_close_at: p.preorder_close_at ?? existingOpsProduct?.preorder_close_at ?? null,
+    preorder_release_date: p.preorder_release_date ?? existingOpsProduct?.preorder_release_date ?? null,
+    preorder_status: p.preorder_status ?? existingOpsProduct?.preorder_status ?? 'open',
+    preorder_scheduling_mode: p.preorder_scheduling_mode ?? existingOpsProduct?.preorder_scheduling_mode ?? 'schedule_after_release',
+    preorder_max_capacity: p.preorder_max_capacity ?? existingOpsProduct?.preorder_max_capacity ?? null,
+    preorder_message: p.preorder_message ?? existingOpsProduct?.preorder_message ?? null,
+    homepage_promo_enabled: Boolean(p.homepage_promo_enabled ?? existingOpsProduct?.homepage_promo_enabled),
+    homepage_promo_headline: p.homepage_promo_headline ?? existingOpsProduct?.homepage_promo_headline ?? null,
+    homepage_promo_description: p.homepage_promo_description ?? existingOpsProduct?.homepage_promo_description ?? null,
+    homepage_promo_cta_label: p.homepage_promo_cta_label ?? existingOpsProduct?.homepage_promo_cta_label ?? null,
+    dispatch_surcharge_enabled: Boolean(p.dispatch_surcharge_enabled ?? existingOpsProduct?.dispatch_surcharge_enabled),
+    dispatch_threshold_qty: p.dispatch_threshold_qty ?? existingOpsProduct?.dispatch_threshold_qty ?? 5,
+    dispatch_threshold_unit: p.dispatch_threshold_unit ?? existingOpsProduct?.dispatch_threshold_unit ?? 'packs',
+    dispatch_threshold_operator: p.dispatch_threshold_operator ?? existingOpsProduct?.dispatch_threshold_operator ?? 'gt',
+    dispatch_fee_multiplier: p.dispatch_fee_multiplier ?? existingOpsProduct?.dispatch_fee_multiplier ?? 2,
+    dispatch_fixed_surcharge: p.dispatch_fixed_surcharge ?? existingOpsProduct?.dispatch_fixed_surcharge ?? 0,
+    dispatch_customer_message: p.dispatch_customer_message ?? existingOpsProduct?.dispatch_customer_message ?? null,
     ...(vMeta ? {
       parent_group_key: vMeta.parent_group_key,
       parent_name: vMeta.parent_name,
@@ -253,6 +294,11 @@ export const mapSupabaseOrderToWebsiteOrder = (raw: any): WebsiteOrder => {
     total_amount: Number(raw.total ?? raw.total_amount) || 0,
     delivery_fee: Number(raw.delivery_fee) || 0,
     channel,
+    traffic_source: raw.traffic_source || null,
+    utm_source: raw.utm_source || null,
+    utm_medium: raw.utm_medium || null,
+    utm_campaign: raw.utm_campaign || null,
+    ad_click_id: raw.ad_click_id || null,
     payment_status: isPaid ? 'paid' : (raw.status === 'cancelled' ? 'refunded' : 'pending'),
     payment_method: raw.payment_method || raw.payment_channel || 'Paystack',
     fulfillment_status,
@@ -270,6 +316,7 @@ interface SmokeyOpsContextType {
   setWebsiteOrders: React.Dispatch<React.SetStateAction<WebsiteOrder[]>>
   refreshWebsiteOrders: (showIndicator?: boolean) => Promise<void>
   isOrdersRefreshing: boolean
+  hasHydratedOrders: boolean
   liveSalesProducts: LiveSalesProduct[]
   setLiveSalesProducts: React.Dispatch<React.SetStateAction<LiveSalesProduct[]>>
   refreshLiveSalesProducts: (showIndicator?: boolean) => Promise<void>
@@ -435,6 +482,9 @@ interface SmokeyOpsContextType {
 
   // Logistics State
   logisticsDeliveries: LogisticsDelivery[]
+  thirdPartyDeliveries: LogisticsDelivery[]
+  isThirdPartyLoading: boolean
+  refreshThirdPartyDeliveries: () => Promise<void>
   scheduledOrders: ScheduledOrder[]
   riders: RiderPayout[]
   riderTasks: RiderTask[]
@@ -449,11 +499,15 @@ interface SmokeyOpsContextType {
     riderId?: number,
     bookedFee?: number,
     feeEvidencePath?: string
-  ) => void
+  ) => Promise<boolean>
   unassignRider: (orderRefOrDeliveryId: string | number) => Promise<boolean>
   confirmRiderCollect: (deliveryIdOrRef: number | string, fallbackDelivery?: LogisticsDelivery) => Promise<boolean>
   acceptDelivery: (deliveryIdOrRef: number | string, fallbackDelivery?: LogisticsDelivery) => Promise<boolean>
-  markDelivered: (deliveryIdOrRef: number | string, fallbackDelivery?: LogisticsDelivery) => Promise<boolean>
+  markDelivered: (
+    deliveryIdOrRef: number | string,
+    fallbackDelivery?: LogisticsDelivery,
+    pinOptions?: { pin?: string; overrideReason?: string; verifiedBy?: string }
+  ) => Promise<boolean>
   declineDelivery: (deliveryIdOrRef: number | string, reason: string, fallbackDelivery?: LogisticsDelivery) => Promise<boolean>
   updateRiderTask: (taskId: number, status: 'pending' | 'in_progress' | 'done') => void
   startScheduledOrder: (orderId: number) => void
@@ -465,9 +519,9 @@ interface SmokeyOpsContextType {
     notes?: string,
     orderDetails?: Partial<ScheduledOrder>
   ) => Promise<boolean>
-  payAndResetRider: (riderId: number) => void
+  payAndResetRider: (riderId: number) => Promise<boolean>
   markPickupCollected: (orderId: number, collectedBy: string, handoverStaff: string, collectorPhone?: string) => Promise<boolean>
-  verifyThirdPartyFee: (deliveryId: number, status: 'approved' | 'flagged', note?: string) => void
+  verifyThirdPartyFee: (deliveryIdOrRef: number | string, status: 'approved' | 'flagged', note?: string) => Promise<boolean>
 
   // Account Profile & RBAC
   isAuthenticated: boolean
@@ -503,11 +557,13 @@ interface SmokeyOpsContextType {
   systemAlerts: SystemAlertItem[]
   dismissSystemAlert: (id: string) => void
   refreshSystemAlerts: () => void
-  // Custom Role Scopes Management
+  // Custom Role Scopes & Role Baselines Management
   customScopes: CustomRoleScope[]
   createCustomScope: (scope: Omit<CustomRoleScope, 'id' | 'createdAt' | 'isCustom'>) => CustomRoleScope
   updateCustomScope: (id: string, updates: Partial<CustomRoleScope>) => void
   deleteCustomScope: (id: string) => boolean
+  roleBaselines: Record<UserRole, string[]>
+  updateRoleBaseline: (role: UserRole, permissions: string[]) => void
 }
 
 export interface SystemAlertItem {
@@ -732,6 +788,16 @@ export type PermissionId =
   | 'perm_payments_verify'
   | 'perm_sales_inventory_view'
   | 'perm_sales_catalog'
+  // Promo & Banner
+  | 'perm_promo_codes_view'
+  | 'perm_promo_codes_edit'
+  | 'perm_banners_view'
+  | 'perm_banners_edit'
+  | 'perm_promo_offers_view'
+  | 'perm_promo_offers_edit'
+  // Logistics Zones
+  | 'perm_zones_view'
+  | 'perm_zones_edit'
   // Packaging
   | 'perm_packaging_exec_view'
   | 'perm_packout'
@@ -792,7 +858,7 @@ export type PermissionId =
 export interface SystemPermissionDef {
   id: PermissionId
   label: string
-  category: 'Sales' | 'Packaging' | 'Production' | 'Inventory' | 'Logistics' | 'Finance' | 'Administration'
+  category: 'Sales' | 'Promo' | 'Packaging' | 'Production' | 'Inventory' | 'Logistics' | 'Finance' | 'Administration'
   description: string
   pageRoute?: string
   isPageView?: boolean
@@ -811,6 +877,14 @@ export const PERMISSION_DEFINITIONS: Record<PermissionId, SystemPermissionDef> =
   perm_payments_verify: { id: 'perm_payments_verify', label: 'Verify Paystack Transactions & Audit Channel Logs', category: 'Sales', description: 'Audit transaction reference logs, verify Paystack payment settlements, and review refund histories.' },
   perm_sales_inventory_view: { id: 'perm_sales_inventory_view', label: 'View Sales Inventory Page', category: 'Sales', pageRoute: '/inventory/sales', isPageView: true, description: 'Access /inventory/sales to view finished smoked products stock, oven buffer, and sales breakdown.' },
   perm_sales_catalog: { id: 'perm_sales_catalog', label: 'Edit Sales Inventory, Pricing & Menu Catalog', category: 'Sales', description: 'Add new finished sales products, manually adjust finished stock, and configure menu selling prices.' },
+
+  // Promo & Banner
+  perm_promo_codes_view: { id: 'perm_promo_codes_view', label: 'View Discount & Promo Codes Page', category: 'Promo', pageRoute: '/promo/codes', isPageView: true, description: 'Access /promo/codes to inspect active discount coupons, usage limits, and redemption history.' },
+  perm_promo_codes_edit: { id: 'perm_promo_codes_edit', label: 'Create & Manage Discount Promo Codes', category: 'Promo', description: 'Create, edit, pause, and delete storefront coupon codes and promotional rules.' },
+  perm_banners_view: { id: 'perm_banners_view', label: 'View Homepage Banners Page', category: 'Promo', pageRoute: '/promo/banners', isPageView: true, description: 'Access /promo/banners to inspect storefront hero banners and display schedules.' },
+  perm_banners_edit: { id: 'perm_banners_edit', label: 'Manage & Publish Homepage Banners', category: 'Promo', description: 'Upload, reorder, activate, or archive storefront homepage promotional banners.' },
+  perm_promo_offers_view: { id: 'perm_promo_offers_view', label: 'View Offer & Promo Page', category: 'Promo', pageRoute: '/promo/offers', isPageView: true, description: 'Access /promo/offers to inspect storefront promotional offers and pop-up campaigns.' },
+  perm_promo_offers_edit: { id: 'perm_promo_offers_edit', label: 'Create & Manage Offer Campaigns', category: 'Promo', description: 'Configure promotional offer cards, priority rules, and active campaign windows.' },
 
   // Packaging
   perm_packaging_exec_view: { id: 'perm_packaging_exec_view', label: 'View Packaging Execution Page', category: 'Packaging', pageRoute: '/production/packaging', isPageView: true, description: 'Access /production/packaging to view the order packaging queue, packing manifests, and history.' },
@@ -843,6 +917,8 @@ export const PERMISSION_DEFINITIONS: Record<PermissionId, SystemPermissionDef> =
   perm_queue_assign: { id: 'perm_queue_assign', label: 'Assign Riders & Control Dispatch Queue', category: 'Logistics', description: 'Assign packaged orders to in-house or 3PL riders, initiate transit, re-route trips, and mark deliveries completed.' },
   perm_schedule_view: { id: 'perm_schedule_view', label: 'View Delivery Schedule Page', category: 'Logistics', pageRoute: '/logistics/schedule', isPageView: true, description: 'Access /logistics/schedule to monitor pre-scheduled customer orders, future delivery windows, and prep countdowns.' },
   perm_schedule_edit: { id: 'perm_schedule_edit', label: 'Manage & Dispatch Scheduled Orders', category: 'Logistics', description: 'Update scheduled delivery windows and release scheduled orders into active dispatch.' },
+  perm_zones_view: { id: 'perm_zones_view', label: 'View Delivery Zones Page', category: 'Logistics', pageRoute: '/logistics/zones', isPageView: true, description: 'Access /logistics/zones to inspect Lagos delivery zones, covered areas, and shipping rates.' },
+  perm_zones_edit: { id: 'perm_zones_edit', label: 'Manage Delivery Zones & Pricing', category: 'Logistics', description: 'Create, edit, or deactivate delivery zones, assign Lagos areas, and update delivery fees.' },
   perm_tracking: { id: 'perm_tracking', label: 'View In-House Riders Page', category: 'Logistics', pageRoute: '/logistics/riders', isPageView: true, description: 'Access /logistics/riders to view fleet roster, rider availability, active trip assignments, and performance ratings.' },
   perm_rider_payout: { id: 'perm_rider_payout', label: 'Manage Rider Roster, Shifts & Payout Disbursements', category: 'Logistics', description: 'Onboard/edit riders, assign shift schedules & zones, and disburse rider delivery fee payouts.' },
   perm_pickup_view: { id: 'perm_pickup_view', label: 'View Store Pickup Counter Page', category: 'Logistics', pageRoute: '/logistics/pickup', isPageView: true, description: 'Access /logistics/pickup to view customer walk-in / self-pickup orders waiting at the counter.' },
@@ -1016,6 +1092,12 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, string[]> = {
     'Export Website Order & Revenue Reports',
     'View Sales Inventory Page',
     'Edit Sales Inventory, Pricing & Menu Catalog',
+    'View Discount & Promo Codes Page',
+    'Create & Manage Discount Promo Codes',
+    'View Homepage Banners Page',
+    'Manage & Publish Homepage Banners',
+    'View Offer & Promo Page',
+    'Create & Manage Offer Campaigns',
     'View Packaging Execution Page',
     'Execute Order Pack-out & Deduct Consumables',
     'View Packaging Materials Page',
@@ -1040,6 +1122,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, string[]> = {
     'Assign Riders & Control Dispatch Queue',
     'View Delivery Schedule Page',
     'Manage & Dispatch Scheduled Orders',
+    'View Delivery Zones Page',
+    'Manage Delivery Zones & Pricing',
     'View In-House Riders Page',
     'Manage Rider Roster, Shifts & Payout Disbursements',
     'View Store Pickup Counter Page',
@@ -1091,6 +1175,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, string[]> = {
     'Assign Riders & Control Dispatch Queue',
     'View Delivery Schedule Page',
     'Manage & Dispatch Scheduled Orders',
+    'View Delivery Zones Page',
+    'Manage Delivery Zones & Pricing',
     'View In-House Riders Page',
     'View Store Pickup Counter Page',
     'Verify Collector & Complete Pickup Handover',
@@ -1124,6 +1210,12 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, string[]> = {
     'Verify Paystack Transactions & Audit Channel Logs',
     'View Sales Inventory Page',
     'Edit Sales Inventory, Pricing & Menu Catalog',
+    'View Discount & Promo Codes Page',
+    'Create & Manage Discount Promo Codes',
+    'View Homepage Banners Page',
+    'Manage & Publish Homepage Banners',
+    'View Offer & Promo Page',
+    'Create & Manage Offer Campaigns',
     'View Store Pickup Counter Page',
     'Verify Collector & Complete Pickup Handover',
     'Physical Stocktake Adjustments & Edit Raw Items',
@@ -1235,6 +1327,23 @@ export const normalizeAccountRecord = (acc: AppUserAccount): AppUserAccount => {
   }
 }
 
+export const ROOT_SUPER_ADMIN_EMAIL = 'fivedigita@gmail.com'
+
+export const isRootSuperAdmin = (account?: { email?: string; role?: UserRole } | null): boolean => {
+  if (!account?.email) return false
+  return account.email.toLowerCase().trim() === ROOT_SUPER_ADMIN_EMAIL
+}
+
+const normalizeRoleBaselinesMap = (raw?: Record<string, string[]> | null): Record<UserRole, string[]> => {
+  const roles: UserRole[] = ['admin', 'manager', 'kitchen', 'inventory', 'dispatcher', 'rider', 'sales_manager']
+  const out = {} as Record<UserRole, string[]>
+  roles.forEach(r => {
+    const incoming = raw && Array.isArray(raw[r]) ? raw[r] : ROLE_DEFAULT_PERMISSIONS[r] || []
+    out[r] = normalizePermissionsList(incoming, r, true)
+  })
+  return out
+}
+
 export interface RouteAccessRule {
   prefix: string
   exact?: boolean
@@ -1260,6 +1369,11 @@ export const ROUTE_ACCESS_RULES: RouteAccessRule[] = [
   { prefix: '/sales/orders', requiredPermissions: ['perm_orders_view', 'perm_orders_status', 'perm_orders_kpi_view', 'perm_orders_export', 'perm_pos_manage', 'View Website Orders Page', 'Edit & Reschedule Website Orders', 'View Order KPI Metric Cards & Analytics Graphs', 'Export Website Order & Revenue Reports', 'Manage Walk-in POS Orders & Counter Sales'], title: 'Website Orders' },
   { prefix: '/sales/abandoned-carts', requiredPermissions: ['perm_abandoned_carts_view', 'View Abandoned Carts Page', 'perm_abandoned_carts_recover', 'Recover Abandoned Carts & Customer Outreach'], title: 'Abandoned Carts' },
   { prefix: '/sales/payments', requiredPermissions: ['perm_payments_view', 'View Payments & Transactions Page', 'perm_payments_verify', 'Verify Paystack Transactions & Audit Channel Logs'], title: 'Payments & Transactions' },
+  { prefix: '/sales/banners', requiredPermissions: ['perm_banners_view', 'perm_banners_edit', 'View Homepage Banners Page', 'Manage & Publish Homepage Banners'], title: 'Homepage Banners' },
+  { prefix: '/promo/codes', requiredPermissions: ['perm_promo_codes_view', 'perm_promo_codes_edit', 'View Discount & Promo Codes Page', 'Create & Manage Discount Promo Codes'], title: 'Discount & Promo Codes' },
+  { prefix: '/promo/banners', requiredPermissions: ['perm_banners_view', 'perm_banners_edit', 'View Homepage Banners Page', 'Manage & Publish Homepage Banners'], title: 'Homepage Banners' },
+  { prefix: '/promo/offers', requiredPermissions: ['perm_promo_offers_view', 'perm_promo_offers_edit', 'View Offer & Promo Page', 'Create & Manage Offer Campaigns'], title: 'Offer & Promo' },
+  { prefix: '/promo', exact: true, requiredPermissions: ['perm_promo_codes_view', 'perm_banners_view', 'perm_promo_offers_view', 'perm_promo_codes_edit', 'perm_banners_edit', 'perm_promo_offers_edit'], title: 'Promo & Banner' },
   { prefix: '/sales', exact: true, requiredPermissions: ['perm_orders_view', 'perm_orders_status', 'perm_orders_kpi_view', 'perm_orders_export', 'View Website Orders Page', 'Edit & Reschedule Website Orders'], title: 'Website Orders' },
   { prefix: '/inventory/sales', requiredPermissions: ['perm_sales_inventory_view', 'View Sales Inventory Page', 'perm_sales_catalog', 'Edit Sales Inventory, Pricing & Menu Catalog'], title: 'Sales Inventory' },
 
@@ -1281,7 +1395,8 @@ export const ROUTE_ACCESS_RULES: RouteAccessRule[] = [
   // 5. Logistics domain
   { prefix: '/logistics/board', requiredPermissions: ['perm_dispatch_view', 'View Dispatch Board Page', 'perm_queue_assign', 'Assign Riders & Control Dispatch Queue', 'perm_dispatch_ctrl', 'Logistics Dispatch Controls'], title: 'Dispatch Board' },
   { prefix: '/logistics/schedule', requiredPermissions: ['perm_schedule_view', 'View Delivery Schedule Page', 'perm_schedule_edit', 'Manage & Dispatch Scheduled Orders'], title: 'Delivery Schedule' },
-  { prefix: '/logistics/riders', requiredPermissions: ['perm_tracking', 'View In-House Riders Page', 'perm_rider_payout', 'Manage Rider Roster, Shifts & Payout Disbursements', 'perm_shifts', 'perm_finance'], title: 'In-House Riders' },
+  { prefix: '/logistics/zones', requiredPermissions: ['perm_zones_view', 'perm_zones_edit', 'View Delivery Zones Page', 'Manage Delivery Zones & Pricing'], title: 'Delivery Zones' },
+  { prefix: '/logistics/riders', requiredPermissions: ['perm_tracking', 'View In-House Riders Page', 'perm_rider_payout', 'Manage Rider Roster, Shifts & Payout Disbursements', 'perm_shifts'], title: 'In-House Riders' },
   { prefix: '/logistics/pickup', requiredPermissions: ['perm_pickup_view', 'View Store Pickup Counter Page', 'perm_pickup_edit', 'Verify Collector & Complete Pickup Handover'], title: 'Store Pickup Counter' },
   { prefix: '/logistics/third-party', requiredPermissions: ['perm_3pl_view', 'View Third-Party Delivery Page', 'perm_3pl', 'Book 3PL Couriers & Verify Surge Fee Evidence'], title: 'Third Party Delivery' },
   { prefix: '/logistics', exact: true, requiredPermissions: ['perm_dispatch_view', 'perm_schedule_view', 'perm_tracking', 'perm_pickup_view', 'perm_3pl_view'], title: 'Logistics Domain' },
@@ -1299,8 +1414,7 @@ export const ROUTE_ACCESS_RULES: RouteAccessRule[] = [
       'Home Overview: View KPI Summary Cards',
       'Home Overview: View Quick Navigation & Action Links',
       'Home Overview: View Live Order Flow Diagram',
-      'Home Overview: View Operational Analytics & Trend Charts',
-      'Full Database & Records Access'
+      'Home Overview: View Operational Analytics & Trend Charts'
     ],
     title: 'Operations Overview'
   },
@@ -1627,11 +1741,45 @@ export const readLocalCache = <T,>(key: string): T | null => {
   }
 }
 
-// Immediate module-level eviction of all legacy unversioned caches before any React useState initializers run
+// Multi-MB order arrays belong in React state / in-memory refs, never in localStorage (~5M char quota)
+const EPHEMERAL_ORDER_CACHE_KEYS = new Set<string>([
+  'smokey_live_cache_v4_orders_raw',
+  'smokey_live_cache_v4_website_orders',
+  'smokey_live_cache_v4_packaging_queue',
+  'smokey_live_cache_v4_logistics_deliveries',
+  'smokey_live_cache_v4_third_party_deliveries',
+  'smokey_live_cache_v4_scheduled_orders',
+  'smokey_live_cache_v4_store_pickups',
+  'smokey_live_cache_v4_rider_trip_ledger',
+])
+
+// Immediate module-level eviction of legacy caches & bloated order blobs before React state initializers run
 if (typeof window !== 'undefined') {
   try {
-    const legacyKeys = Object.keys(localStorage).filter(k => 
-      !k.includes('_v4_') && 
+    // Migrate single copy keys if needed before pruning duplicates
+    const legacyPipeline = localStorage.getItem('smokey_order_pipeline_state_v4')
+    if (legacyPipeline && !localStorage.getItem('smokey_app_setting_v4_order_pipeline_state')) {
+      try {
+        localStorage.setItem('smokey_app_setting_v4_order_pipeline_state', legacyPipeline)
+      } catch {
+        // Ignore quota errors during migration
+      }
+    }
+    localStorage.removeItem('smokey_order_pipeline_state_v4')
+
+    const legacyLedger = localStorage.getItem('smokey_live_cache_v4_rider_trip_ledger')
+    if (legacyLedger && !localStorage.getItem('smokey_app_setting_v4_rider_trip_ledger')) {
+      try {
+        localStorage.setItem('smokey_app_setting_v4_rider_trip_ledger', legacyLedger)
+      } catch {
+        // Ignore quota errors during migration
+      }
+    }
+
+    EPHEMERAL_ORDER_CACHE_KEYS.forEach(k => localStorage.removeItem(k))
+
+    const legacyKeys = Object.keys(localStorage).filter(k =>
+      !k.includes('_v4_') && !k.endsWith('_v4') &&
       (k.startsWith('smokey_live_cache_') || k.startsWith('smokey_order_pipeline_state_') || k.startsWith('smokey_app_setting_'))
     )
     legacyKeys.forEach(k => localStorage.removeItem(k))
@@ -1646,7 +1794,10 @@ const readAppSettingCache = <T,>(key: string, fallback: T): T => {
     const raw = localStorage.getItem(`smokey_app_setting_v4_${key}`)
     if (!raw) return fallback
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? (parsed as unknown as T) : fallback
+    if (Array.isArray(fallback)) {
+      return Array.isArray(parsed) ? (parsed as unknown as T) : fallback
+    }
+    return parsed && typeof parsed === 'object' ? (parsed as T) : fallback
   } catch {
     return fallback
   }
@@ -1654,6 +1805,7 @@ const readAppSettingCache = <T,>(key: string, fallback: T): T => {
 
 const writeLocalCache = (key: string, value: any) => {
   if (typeof window === 'undefined') return
+  if (EPHEMERAL_ORDER_CACHE_KEYS.has(key)) return
   try {
     localStorage.setItem(key, JSON.stringify(value))
   } catch {
@@ -1690,7 +1842,7 @@ const persistAppSetting = (key: string, value: any, immediate = false) => {
       try {
         const { error } = await supabase
           .from('app_settings')
-          .upsert({ key, value }, { onConflict: 'key' })
+          .upsert({ key, value, updated_at: new Date().toISOString() }, { onConflict: 'key' })
         if (error) console.error(`[app_settings] Failed to persist "${key}":`, error.message)
       } catch (err: unknown) {
         console.error(`[app_settings] Exception persisting "${key}":`, err)
@@ -1969,7 +2121,6 @@ const updateOrderPipelineState = (orderRef: string, patch: Partial<OrderPipeline
   try {
     const current = readOrderPipelineState()
     current[canonicalRef] = mergeOrderPipelineEntry(current[canonicalRef] || {}, sanitizedPatch, isIntentionalUnassign)
-    localStorage.setItem('smokey_order_pipeline_state_v4', JSON.stringify(current))
     writeLocalCache('smokey_app_setting_v4_order_pipeline_state', current)
 
     // Coalesce remote order_pipeline_state read-modify-writes with a 2s debounce
@@ -1994,7 +2145,6 @@ const updateOrderPipelineState = (orderRef: string, patch: Partial<OrderPipeline
           reconciled[cKey] = mergeOrderPipelineEntry(remoteObj[k] || {}, latestLocal[cKey] || {}, unassignFlag)
         }
         pendingIntentionalUnassignRefs.clear()
-        localStorage.setItem('smokey_order_pipeline_state_v4', JSON.stringify(reconciled))
         writeLocalCache('smokey_app_setting_v4_order_pipeline_state', reconciled)
         persistAppSetting('order_pipeline_state', reconciled)
       }).catch(() => {
@@ -2009,11 +2159,15 @@ const updateOrderPipelineState = (orderRef: string, patch: Partial<OrderPipeline
 const persistOrderUpdateToBackend = async (orderRef: string, updates: Record<string, any>): Promise<boolean> => {
   if (!orderRef) return false
   const canonicalRef = getCanonicalOrderRef(orderRef) || orderRef
-  fetch('/api/update-order', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: canonicalRef, updates }),
-  }).catch(() => {})
+  const isLocalDev = typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+  if (isLocalDev) {
+    fetch('/api/update-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: canonicalRef, updates }),
+    }).catch(() => {})
+  }
   try {
     const { error } = await supabase.from('orders').update(updates).eq('id', canonicalRef)
     if (error) {
@@ -2032,11 +2186,6 @@ const persistProductUpdateToBackend = (productId: number, updates: Record<string
   const safeUpdates = { ...updates }
   delete safeUpdates.stock // Standalone ops inventory: Never mutate storefront products.stock
   if (Object.keys(safeUpdates).length === 0) return
-  fetch('/api/update-product', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id: productId, updates: safeUpdates }),
-  }).catch(() => {})
   Promise.resolve(supabase.from('products').update(safeUpdates).eq('id', productId)).catch(() => {})
 }
 
@@ -2145,6 +2294,91 @@ const mapFleetRidersItems = (list: any[]): RiderPayout[] => {
         operating_hub: existing?.operating_hub || 'Lagos Mainland HQ'
       }
     })
+}
+
+export const isRenderableEvidenceUrl = (path?: string | null): boolean =>
+  Boolean(path && /^(data:image\/|https?:\/\/|\/)/i.test(path.trim()))
+
+export const sanitizeEvidencePath = (path?: string | null): string | null =>
+  isRenderableEvidenceUrl(path) ? String(path).trim() : null
+
+const resolveFeeVerifyStatus = (
+  dbStatus?: string | null,
+  overrideStatus?: string | null,
+  riderType?: 'internal' | 'third_party' | null,
+  isDelivered?: boolean
+): 'none' | 'pending' | 'approved' | 'flagged' => {
+  const normDb = String(dbStatus || '').toLowerCase().trim()
+  const normOv = String(overrideStatus || '').toLowerCase().trim()
+  if (normDb === 'approved' || normDb === 'flagged') return normDb as 'approved' | 'flagged'
+  if (normOv === 'approved' || normOv === 'flagged') return normOv as 'approved' | 'flagged'
+  if (normDb === 'pending' || normOv === 'pending') return 'pending'
+  if (riderType === 'third_party') return 'pending'
+  return isDelivered ? 'approved' : 'none'
+}
+
+export const mapAuthoritativeOrderToThirdPartyDelivery = (
+  o: any,
+  override?: OrderPipelineOverride
+): LogisticsDelivery => {
+  const orderRef = getCanonicalOrderRef(o) || String(o.id || '')
+  const numericId = extractNumericOrderId(o.id ?? orderRef, 10700)
+  const createdAt = o.created_at || new Date().toISOString()
+  const normDeliv = String(o.delivery_status || '').toLowerCase().trim().replace(/\s+/g, '_')
+  const normStatus = String(o.status || '').toLowerCase().trim()
+  const isDelivered =
+    override?.delivery_status === 'delivered' ||
+    normDeliv === 'delivered' ||
+    normDeliv === 'collected' ||
+    normStatus === 'delivered' ||
+    Boolean(o.delivered_at || override?.delivered_at)
+  const rawRider =
+    (o.third_party_provider && String(o.third_party_provider).trim()) ||
+    (o.rider_name && String(o.rider_name).trim() !== 'Unassigned' ? String(o.rider_name).trim() : '') ||
+    (override?.third_party_provider && String(override.third_party_provider).trim()) ||
+    (override?.assigned_rider && override.assigned_rider !== 'Unassigned' ? override.assigned_rider.trim() : '') ||
+    '3PL Courier'
+  const isInTransit =
+    !isDelivered &&
+    rawRider !== 'Unassigned' &&
+    (override?.delivery_status === 'in_transit' || normDeliv === 'in_transit' || Boolean(o.pickup_at || override?.pickup_at))
+  const status: LogisticsDelivery['status'] = isDelivered
+    ? 'delivered'
+    : isInTransit
+      ? 'in_transit'
+      : rawRider && rawRider !== 'Unassigned'
+        ? 'assigned'
+        : 'pending'
+  const bookedFeeRaw =
+    o.booked_fee !== undefined && o.booked_fee !== null
+      ? Number(o.booked_fee)
+      : (override?.booked_fee !== undefined && override?.booked_fee !== null ? Number(override.booked_fee) : null)
+  const deliveryFeeRaw = Number(o.delivery_fee)
+
+  return {
+    id: numericId,
+    delivery_ref: `DEL-${numericId}`,
+    order_id: numericId,
+    order_ref: orderRef,
+    customer_name: o.customer_name || 'Storefront Customer',
+    phone: o.customer_phone || o.phone || 'N/A',
+    address: o.delivery_address || o.address || 'Lagos Delivery',
+    total_amount: Number(o.total ?? o.total_amount) || 0,
+    delivery_fee: Number.isFinite(deliveryFeeRaw) && deliveryFeeRaw > 0 ? deliveryFeeRaw : 3000,
+    booked_fee: bookedFeeRaw !== null && Number.isFinite(bookedFeeRaw) ? bookedFeeRaw : null,
+    rider_type: 'third_party',
+    assigned_rider: rawRider,
+    third_party_provider: rawRider,
+    status,
+    dispatch_date: String(createdAt).split('T')[0],
+    pickup_at: o.pickup_at || override?.pickup_at || null,
+    delivered_at: o.delivered_at || override?.delivered_at || (isDelivered ? (o.updated_at || createdAt) : null),
+    fee_evidence_path: sanitizeEvidencePath(o.fee_evidence_path) || sanitizeEvidencePath(override?.fee_evidence_path) || null,
+    fee_verify_status: resolveFeeVerifyStatus(o.fee_verify_status, override?.fee_verify_status, 'third_party', isDelivered),
+    items_summary: resolveOrderItemsSummary(o),
+    notes: override?.notes || o.notes || undefined,
+    decline_reason: override?.decline_reason,
+  }
 }
 
 export const OPS_FRESH_START_CUTOFF = '2026-11-06T02:00:00.000Z'
@@ -2413,7 +2647,13 @@ const deriveQueuesFromRawOrders = (rawOrders: any[]) => {
                   ? 'assigned'
                   : 'pending'))
 
-        const resolvedRiderType = o.rider_type || override?.rider_type || 'internal'
+        const dbIsThirdParty =
+          o.rider_type === 'third_party' ||
+          Boolean(o.third_party_provider && String(o.third_party_provider).trim()) ||
+          (o.booked_fee !== undefined && o.booked_fee !== null)
+        const overrideIsThirdParty = !dbRiderName && override?.rider_type === 'third_party'
+        const resolvedRiderType: 'internal' | 'third_party' =
+          dbIsThirdParty || overrideIsThirdParty ? 'third_party' : 'internal'
         const riderName = hasRider ? rawRiderName! : 'Unassigned'
 
         const resolvedRiderId =
@@ -2433,8 +2673,8 @@ const deriveQueuesFromRawOrders = (rawOrders: any[]) => {
         }
 
         const bookedFee = o.booked_fee !== undefined && o.booked_fee !== null ? Number(o.booked_fee) : (override?.booked_fee ?? null)
-        const feeEvidencePath = o.fee_evidence_path || override?.fee_evidence_path || null
-        const feeVerifyStatus = o.fee_verify_status || override?.fee_verify_status || (resolvedRiderType === 'third_party' ? 'pending' : (isDelivered ? 'approved' : 'none'))
+        const feeEvidencePath = sanitizeEvidencePath(o.fee_evidence_path) || sanitizeEvidencePath(override?.fee_evidence_path) || null
+        const feeVerifyStatus = resolveFeeVerifyStatus(o.fee_verify_status, override?.fee_verify_status, resolvedRiderType, isDelivered)
         const thirdPartyProvider = resolvedRiderType === 'third_party' ? (o.third_party_provider || override?.third_party_provider || riderName) : null
         const pickupAt = o.pickup_at || override?.pickup_at || (isDelivered || delivStatus === 'in_transit' ? createdAt : null)
         const deliveredAt = o.delivered_at || override?.delivered_at || (isDelivered ? (o.updated_at || createdAt) : null)
@@ -2513,52 +2753,51 @@ const deriveQueuesFromRawOrders = (rawOrders: any[]) => {
   }
 }
 
+/** Monotonically merge incoming packaging queue items with in-memory state so stage progression never regresses. */
+const mergePackagingQueueMonotonic = (
+  prev: PackagingQueueOrder[],
+  incoming: PackagingQueueOrder[]
+): PackagingQueueOrder[] => {
+  const prevMap = new Map(prev.map(p => [getCanonicalOrderRef(p), p]))
+  const merged = incoming.map(item => {
+    const existing = prevMap.get(getCanonicalOrderRef(item))
+    if (existing) {
+      const bestStatus = getOrderStatusRank(item.order_status) >= getOrderStatusRank(existing.order_status)
+        ? item.order_status
+        : existing.order_status
+      return {
+        ...item,
+        order_status: bestStatus,
+        packaging_materials_picked: existing.packaging_materials_picked?.length
+          ? existing.packaging_materials_picked
+          : item.packaging_materials_picked,
+        packaged_at: item.packaged_at || existing.packaged_at,
+        packaged_by_name: item.packaged_by_name || existing.packaged_by_name
+      }
+    }
+    return item
+  })
+  const mergedRefs = new Set(merged.map(m => getCanonicalOrderRef(m)))
+  prev.forEach(p => {
+    const ref = getCanonicalOrderRef(p)
+    if (ref && !mergedRefs.has(ref) && (p.order_status === 'ready_for_fulfillment' || p.order_status === 'in_packaging')) {
+      merged.push(p)
+    }
+  })
+  return deduplicateByOrderRef(merged)
+}
+
 export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   // Evict legacy v1, v2, v3 caches on boot while preserving v4 app settings
   useEffect(() => {
     if (typeof window !== "undefined") {
       try {
-        const legacyKeys = Object.keys(localStorage).filter(k => 
+        const legacyKeys = Object.keys(localStorage).filter(k =>
           (k.startsWith("smokey_live_cache_") && !k.startsWith("smokey_live_cache_v4_")) ||
-          (k.startsWith("smokey_order_pipeline_state_") && !k.startsWith("smokey_order_pipeline_state_v4")) ||
+          (k.startsWith("smokey_order_pipeline_state_") && k !== "smokey_order_pipeline_state_v4") ||
           (k.startsWith("smokey_app_setting_") && !k.startsWith("smokey_app_setting_v4_"))
         )
         legacyKeys.forEach(k => localStorage.removeItem(k))
-
-        // Clean up any stale pre-cutoff orders from local storage cache
-        const orderCacheKeys = [
-          'smokey_live_cache_v4_orders_raw',
-          'smokey_live_cache_v4_website_orders',
-          'smokey_live_cache_v4_packaging_queue',
-          'smokey_live_cache_v4_logistics_deliveries',
-          'smokey_live_cache_v4_scheduled_orders',
-          'smokey_live_cache_v4_store_pickups'
-        ]
-        orderCacheKeys.forEach(key => {
-          try {
-            const item = localStorage.getItem(key)
-            if (item) {
-              const parsed = JSON.parse(item)
-              if (Array.isArray(parsed)) {
-                const cleaned = parsed.filter(isFreshOrder)
-                if (cleaned.length !== parsed.length) {
-                  localStorage.setItem(key, JSON.stringify(cleaned))
-                }
-              }
-            }
-          } catch {}
-        })
-
-        // Evict cached website orders if any item contains stale 'Walk-in Order'
-        const webOrdersCache = localStorage.getItem('smokey_live_cache_v4_website_orders')
-        if (webOrdersCache) {
-          try {
-            const parsed = JSON.parse(webOrdersCache)
-            if (Array.isArray(parsed) && parsed.some(o => o.items_summary === 'Walk-in Order' || !o.raw_items || o.raw_items.length === 0 || o.raw_items.some((i: any) => i.name === 'Walk-in Order'))) {
-              localStorage.removeItem('smokey_live_cache_v4_website_orders')
-            }
-          } catch {}
-        }
       } catch (err) {
         console.warn("Failed to clear legacy cache:", err)
       }
@@ -2570,18 +2809,26 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (boot?.liveOrders && Array.isArray(boot.liveOrders)) {
       return deriveQueuesFromRawOrders(boot.liveOrders)
     }
-    const cachedRaw = readLocalCache<any[]>('smokey_live_cache_v4_orders_raw')
-    if (cachedRaw && Array.isArray(cachedRaw)) {
-      return deriveQueuesFromRawOrders(cachedRaw)
-    }
     return deriveQueuesFromRawOrders([])
   }, [])
+
+  // Authoritative in-memory raw orders snapshot (avoids multi-MB localStorage quota exhaustion)
+  const latestRawOrdersRef = useRef<any[]>(
+    (() => {
+      const boot = getLiveBootstrap()
+      return Array.isArray(boot?.liveOrders) ? boot.liveOrders : []
+    })()
+  )
 
   // Website Orders & Live Storefront Products (Centralized)
   const [websiteOrders, setWebsiteOrders] = useState<WebsiteOrder[]>(() => {
     return initialOrdersBundle.websiteOrders
   })
   const [isOrdersRefreshing, setIsOrdersRefreshing] = useState<boolean>(false)
+  const [hasHydratedOrders, setHasHydratedOrders] = useState<boolean>(() => {
+    const boot = getLiveBootstrap()
+    return Boolean(boot?.liveOrders && Array.isArray(boot.liveOrders) && boot.liveOrders.length > 0)
+  })
 
   const [liveSalesProducts, setLiveSalesProducts] = useState<LiveSalesProduct[]>(() => {
     const boot = getLiveBootstrap()
@@ -2685,41 +2932,9 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [liveSalesProducts])
 
-  // Compute dailySales dynamically from real websiteOrders (variant-aware)
+  // Compute dailySales dynamically from real websiteOrders (grouped by business date & product variant)
   const dailySales = useMemo<DailySalesItem[]>(() => {
-    const map = new Map<string, DailySalesItem>()
-    websiteOrders.forEach(order => {
-      if (order.payment_status === 'refunded') return
-      const items = Array.isArray(order.raw_items) ? order.raw_items : []
-      items.forEach((item: any) => {
-        const name = String(item.name || '').trim()
-        if (!name && !item.product_id && !item.variant_id) return
-        const qty = Number(item.qty || item.quantity || 1)
-        const price = Number(item.price || item.unit_price || 0)
-        const matchedProd = matchOrderItemToSalesProduct(item, liveSalesProducts)
-        const key = matchedProd ? `id:${matchedProd.id}` : name.toLowerCase()
-        const existing = map.get(key)
-        if (existing) {
-          existing.qty_sold += qty
-          existing.sale_count += 1
-          existing.order_count += 1
-          existing.total_value += qty * price
-        } else {
-          map.set(key, {
-            product_id: matchedProd?.id || Number(item.variant_id || item.product_id || 0),
-            product_name: matchedProd?.name || name,
-            sku: matchedProd?.sku || `SMK-${String(matchedProd?.id || 1).padStart(4, '0')}`,
-            unit: matchedProd?.unit || 'unit',
-            qty_sold: qty,
-            sale_count: 1,
-            order_count: 1,
-            total_value: qty * price,
-            channel_breakdown: order.channel || 'Website Storefront'
-          })
-        }
-      })
-    })
-    return Array.from(map.values()).sort((a, b) => b.total_value - a.total_value)
+    return aggregateDailySalesByDate(websiteOrders, liveSalesProducts)
   }, [websiteOrders, liveSalesProducts])
 
   const [salesMovements, setSalesMovements] = useState<SalesMovement[]>(() =>
@@ -2842,6 +3057,12 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [logisticsDeliveries, setLogisticsDeliveries] = useState<LogisticsDelivery[]>(() => {
     return initialOrdersBundle.deliveredDeliveries
   })
+  const [thirdPartyDeliveries, setThirdPartyDeliveries] = useState<LogisticsDelivery[]>(() => {
+    const cached = readLocalCache<LogisticsDelivery[]>('smokey_live_cache_v4_third_party_deliveries')
+    if (Array.isArray(cached) && cached.length > 0) return cached
+    return initialOrdersBundle.deliveredDeliveries.filter(d => d.rider_type === 'third_party')
+  })
+  const [isThirdPartyLoading, setIsThirdPartyLoading] = useState<boolean>(false)
   const [scheduledOrders, setScheduledOrders] = useState<ScheduledOrder[]>(() => {
     return initialOrdersBundle.newScheduledItems
   })
@@ -2912,10 +3133,23 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const deleted = new Set(readDeletedAccountEmails())
     return APP_ACCOUNTS.filter(a => !deleted.has(a.email.toLowerCase())).map(normalizeAccountRecord)
   })
+  const [roleBaselines, setRoleBaselines] = useState<Record<UserRole, string[]>>(() => {
+    try {
+      const local = localStorage.getItem('smokey_role_baselines')
+      if (local) {
+        const parsed = JSON.parse(local)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return normalizeRoleBaselinesMap(parsed)
+        }
+      }
+    } catch {}
+    return normalizeRoleBaselinesMap(null)
+  })
   // Prevents the persistence effect from overwriting the backend with local
   // state before remote staff accounts or fleet riders have been hydrated on mount.
   const accountsHydratedRef = useRef(false)
   const ridersHydratedRef = useRef(false)
+  const lastAccountsRefreshAtRef = useRef<number>(0)
   const knownOrderRefsRef = useRef<Set<string>>(new Set())
   const notifiedOrderRefsRef = useRef<Set<string>>(new Set())
   const ordersRefreshInFlightRef = useRef(false)
@@ -3000,28 +3234,26 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (showIndicator) setIsSalesProductsRefreshing(true)
     try {
       let catalogRows: any[] = []
-      try {
-        const url = showIndicator ? '/api/products?refresh=1' : '/api/products'
-        const res = await fetch(url)
-        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-          const json = await res.json()
-          if (json?.data && Array.isArray(json.data) && json.data.length > 0) {
-            catalogRows = json.data
+      const { data, error } = await supabase
+        .from('products')
+        .select('*')
+        .is('deleted_at', null)
+        .order('name', { ascending: true })
+
+      if (!error && Array.isArray(data) && data.length > 0) {
+        catalogRows = data
+      } else {
+        try {
+          const url = showIndicator ? '/api/products?refresh=1' : '/api/products'
+          const res = await fetch(url)
+          if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+            const json = await res.json()
+            if (json?.data && Array.isArray(json.data) && json.data.length > 0) {
+              catalogRows = json.data
+            }
           }
-        }
-      } catch {
-        // Fallback to direct Supabase query when /api/products is unavailable
-      }
-
-      if (catalogRows.length === 0) {
-        const { data, error } = await supabase
-          .from('products')
-          .select('*')
-          .is('deleted_at', null)
-          .order('name', { ascending: true })
-
-        if (!error && Array.isArray(data) && data.length > 0) {
-          catalogRows = data
+        } catch {
+          // Ignore local proxy fallback failure
         }
       }
 
@@ -3064,48 +3296,79 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (showIndicator) setIsOrdersRefreshing(true)
     try {
       let rawOrders: any[] = []
+      let fetchSucceeded = false
 
-      // 1. Fast local API proxy (uses service role key and warm cache)
-      try {
-        const url = showIndicator ? '/api/live-orders?refresh=1' : '/api/live-orders'
-        const res = await fetch(url)
-        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-          const json = await res.json()
-          if (json?.data && Array.isArray(json.data) && json.data.length > 0) {
-            rawOrders = json.data
+      const isLocalDev = typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+
+      // 1. Fast local API proxy (dev server only; skipped on Cloudflare Pages to avoid SPA fallback roundtrip)
+      if (isLocalDev) {
+        try {
+          const url = showIndicator ? '/api/live-orders?refresh=1' : '/api/live-orders'
+          const res = await fetch(url)
+          if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+            const json = await res.json()
+            if (json?.data && Array.isArray(json.data) && json.data.length > 0) {
+              rawOrders = json.data
+              fetchSucceeded = true
+            }
           }
+        } catch {
+          // Fallback to direct Supabase query when /api/live-orders is unavailable
         }
-      } catch {
-        // Fallback to direct Supabase query when /api/live-orders is unavailable
       }
 
-      // 2. Direct Supabase query fallback
-      if (rawOrders.length === 0) {
-        const { data, error } = await supabase
+      // 2. Direct Supabase query + authoritative active packaging orders query (prevents limit(1000) truncation)
+      if (!fetchSucceeded || isLocalDev) {
+        const recentPromise = fetchSucceeded
+          ? Promise.resolve({ data: null as any[] | null, error: null })
+          : supabase
+              .from('orders')
+              .select('*, order_items(*)')
+              .is('deleted_at', null)
+              .gte('created_at', OPS_FRESH_START_CUTOFF)
+              .neq('status', 'pending_payment')
+              .neq('status', 'cancelled')
+              .neq('status', 'refunded')
+              .order('created_at', { ascending: false })
+              .limit(1000)
+
+        const activePackagingPromise = supabase
           .from('orders')
           .select('*, order_items(*)')
           .is('deleted_at', null)
-          .gte('created_at', OPS_FRESH_START_CUTOFF)
           .neq('status', 'pending_payment')
           .neq('status', 'cancelled')
           .neq('status', 'refunded')
+          .in('packaging_status', ['ready_for_fulfillment', 'in_packaging'])
           .order('created_at', { ascending: false })
-          .limit(1000)
+          .limit(200)
 
-        if (!error && Array.isArray(data) && data.length > 0) {
-          rawOrders = data
+        const [recentRes, activePkgRes] = await Promise.all([recentPromise, activePackagingPromise])
+
+        if (!fetchSucceeded && !recentRes.error && Array.isArray(recentRes.data)) {
+          rawOrders = recentRes.data
+          fetchSucceeded = true
+        }
+
+        if (!activePkgRes.error && Array.isArray(activePkgRes.data) && activePkgRes.data.length > 0) {
+          const seenIds = new Set(rawOrders.map(o => getCanonicalOrderRef(o) || String(o.id)))
+          const extraActive = activePkgRes.data.filter(o => !seenIds.has(getCanonicalOrderRef(o) || String(o.id)))
+          if (extraActive.length > 0) {
+            rawOrders = [...extraActive, ...rawOrders]
+          }
         }
       }
 
+      // Never wipe existing in-memory queues if the network/Supabase request failed
+      if (!fetchSucceeded) {
+        return
+      }
+
       rawOrders = rawOrders.filter(isFreshOrder)
+      latestRawOrdersRef.current = rawOrders
 
       if (rawOrders.length === 0) {
-        writeLocalCache('smokey_live_cache_v4_orders_raw', [])
-        writeLocalCache('smokey_live_cache_v4_website_orders', [])
-        writeLocalCache('smokey_live_cache_v4_packaging_queue', [])
-        writeLocalCache('smokey_live_cache_v4_scheduled_orders', [])
-        writeLocalCache('smokey_live_cache_v4_logistics_deliveries', [])
-        writeLocalCache('smokey_live_cache_v4_store_pickups', [])
         setWebsiteOrders([])
         setPackagingQueue([])
         setScheduledOrders([])
@@ -3114,7 +3377,6 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return
       }
 
-      writeLocalCache('smokey_live_cache_v4_orders_raw', rawOrders)
       const {
         websiteOrders: mappedOrders,
         newPackagingItems,
@@ -3142,41 +3404,9 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       mappedOrders.forEach(o => knownOrderRefsRef.current.add(o.order_ref))
 
       setWebsiteOrders(mappedOrders)
-      writeLocalCache('smokey_live_cache_v4_website_orders', mappedOrders)
 
       // Update packagingQueue: merge and monotonically preserve highest stage so DB updates never regress to ready_for_fulfillment
-      setPackagingQueue(prev => {
-        const prevMap = new Map(prev.map(p => [getCanonicalOrderRef(p), p]))
-        const merged = newPackagingItems.map(item => {
-          const existing = prevMap.get(getCanonicalOrderRef(item))
-          if (existing) {
-            const bestStatus = getOrderStatusRank(item.order_status) >= getOrderStatusRank(existing.order_status)
-              ? item.order_status
-              : existing.order_status
-            return {
-              ...item,
-              order_status: bestStatus,
-              packaging_materials_picked: existing.packaging_materials_picked?.length
-                ? existing.packaging_materials_picked
-                : item.packaging_materials_picked,
-              packaged_at: item.packaged_at || existing.packaged_at,
-              packaged_by_name: item.packaged_by_name || existing.packaged_by_name
-            }
-          }
-          return item
-        })
-        // Retain any active items in prev that were manually released or queued and not yet packaged
-        const mergedRefs = new Set(merged.map(m => getCanonicalOrderRef(m)))
-        prev.forEach(p => {
-          const ref = getCanonicalOrderRef(p)
-          if (ref && !mergedRefs.has(ref) && (p.order_status === 'ready_for_fulfillment' || p.order_status === 'in_packaging')) {
-            merged.push(p)
-          }
-        })
-        const nextQueue = deduplicateByOrderRef(merged)
-        writeLocalCache('smokey_live_cache_v4_packaging_queue', nextQueue)
-        return nextQueue
-      })
+      setPackagingQueue(prev => mergePackagingQueueMonotonic(prev, newPackagingItems))
 
       // Update scheduledOrders: merge and preserve in-memory status
       setScheduledOrders(prev => {
@@ -3267,10 +3497,18 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             resolvedStatus = 'pending'
           }
 
+          const dbIsThirdParty =
+            d.rider_type === 'third_party' ||
+            Boolean(d.third_party_provider && String(d.third_party_provider).trim()) ||
+            (d.booked_fee !== undefined && d.booked_fee !== null)
+          const resolvedRiderType: 'internal' | 'third_party' = dbIsThirdParty
+            ? 'third_party'
+            : (dbHasRider ? d.rider_type : (prevDel.rider_type || d.rider_type))
+
           return {
             ...d,
             status: resolvedStatus,
-            rider_type: dbHasRider ? d.rider_type : (prevDel.rider_type || d.rider_type),
+            rider_type: resolvedRiderType,
             assigned_rider: resolvedRider,
             assigned_rider_id: resolvedRiderId,
             third_party_provider: d.third_party_provider ?? prevDel.third_party_provider,
@@ -3278,8 +3516,8 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             delivery_fee: d.delivery_fee || prevDel.delivery_fee,
             pickup_at: d.pickup_at || prevDel.pickup_at,
             delivered_at: d.delivered_at || prevDel.delivered_at,
-            fee_evidence_path: prevDel.fee_evidence_path || d.fee_evidence_path || null,
-            fee_verify_status: prevDel.fee_verify_status !== 'none' ? prevDel.fee_verify_status : d.fee_verify_status,
+            fee_evidence_path: sanitizeEvidencePath(prevDel.fee_evidence_path) || sanitizeEvidencePath(d.fee_evidence_path) || null,
+            fee_verify_status: resolveFeeVerifyStatus(d.fee_verify_status, prevDel.fee_verify_status, resolvedRiderType, resolvedStatus === 'delivered'),
             notes: prevDel.notes || d.notes,
             decline_reason: prevDel.decline_reason || d.decline_reason
           }
@@ -3297,7 +3535,53 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       console.error('Error syncing live website orders:', err)
     } finally {
       ordersRefreshInFlightRef.current = false
+      setHasHydratedOrders(true)
       if (showIndicator) setIsOrdersRefreshing(false)
+    }
+  }, [])
+
+  const refreshThirdPartyDeliveries = React.useCallback(async () => {
+    setIsThirdPartyLoading(true)
+    try {
+      const rows = await OrderQueries.getThirdPartyDeliveries()
+      const pipelineOverrides = readOrderPipelineState()
+      const mappedFromDb = rows.map(o => {
+        const ref = getCanonicalOrderRef(o)
+        return mapAuthoritativeOrderToThirdPartyDelivery(o, pipelineOverrides[ref])
+      })
+
+      setThirdPartyDeliveries(prev => {
+        const prevMap = new Map(prev.map(d => [getCanonicalOrderRef(d), d]))
+        const reconciledFromDb = mappedFromDb.map(d => {
+          const prevDel = prevMap.get(getCanonicalOrderRef(d))
+          if (!prevDel) return d
+          return {
+            ...d,
+            fee_evidence_path:
+              sanitizeEvidencePath(d.fee_evidence_path) ||
+              sanitizeEvidencePath(prevDel.fee_evidence_path) ||
+              null,
+            fee_verify_status: resolveFeeVerifyStatus(
+              d.fee_verify_status,
+              prevDel.fee_verify_status,
+              'third_party',
+              d.status === 'delivered'
+            ),
+            notes: prevDel.notes || d.notes,
+          }
+        })
+        const nextList = deduplicateByOrderRef(reconciledFromDb).sort((a, b) => {
+          const dateDiff = String(b.dispatch_date || '').localeCompare(String(a.dispatch_date || ''))
+          if (dateDiff !== 0) return dateDiff
+          return Number(b.order_id || b.id || 0) - Number(a.order_id || a.id || 0)
+        })
+        writeLocalCache('smokey_live_cache_v4_third_party_deliveries', nextList)
+        return nextList
+      })
+    } catch (err) {
+      console.error('Error syncing third-party deliveries:', err)
+    } finally {
+      setIsThirdPartyLoading(false)
     }
   }, [])
 
@@ -3357,7 +3641,30 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         })
       }
 
-      const allMergedTrips = Array.from(mergedTripsByRef.values())
+      // Runtime guard: if an order is already delivered/completed/cancelled in websiteOrders,
+      // never count its ledger entry as an active "On Road" trip.
+      const terminalOrderStatusByRef = new Map<string, 'delivered' | 'cancelled'>()
+      if (Array.isArray(websiteOrders)) {
+        websiteOrders.forEach((o: any) => {
+          const ref = getCanonicalOrderRef(o)
+          if (!ref) return
+          const st = String(o.fulfillment_status || o.status || '').toLowerCase()
+          if (st === 'delivered' || st === 'completed' || st === 'picked_up') {
+            terminalOrderStatusByRef.set(ref, 'delivered')
+          } else if (st === 'cancelled' || st === 'refunded') {
+            terminalOrderStatusByRef.set(ref, 'cancelled')
+          }
+        })
+      }
+
+      const allMergedTrips = Array.from(mergedTripsByRef.values()).map((trip) => {
+        const ref = getCanonicalOrderRef(trip.order_ref)
+        const terminal = ref ? terminalOrderStatusByRef.get(ref) : undefined
+        if (terminal && trip.status !== 'delivered' && trip.status !== 'cancelled') {
+          return { ...trip, status: terminal }
+        }
+        return trip
+      })
 
       const next = prev.map(r => {
         const normRiderName = (r.rider_name || '').toLowerCase().trim()
@@ -3487,7 +3794,8 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     if (!ridersHydratedRef.current) return
     writeLocalCache('smokey_live_cache_v4_riders', riders)
-    persistAppSetting('fleet_riders', riders)
+    // Do NOT blindly persist derived rider metrics back to app_settings.fleet_riders here,
+    // otherwise background recalculations on other open tabs overwrite disbursements in Supabase.
   }, [riders])
   useEffect(() => {
     if (!accountsHydratedRef.current) return
@@ -3627,9 +3935,8 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }
           if (!isFreshOrder(fullOrder)) return
 
-          const cachedRaw = readLocalCache<any[]>('smokey_live_cache_v4_orders_raw') || []
-          const filteredRaw = cachedRaw.filter(r => getCanonicalOrderRef(r) !== ref)
-          writeLocalCache('smokey_live_cache_v4_orders_raw', [fullOrder, ...filteredRaw].slice(0, 1000))
+          const filteredRaw = latestRawOrdersRef.current.filter(r => getCanonicalOrderRef(r) !== ref)
+          latestRawOrdersRef.current = [fullOrder, ...filteredRaw].slice(0, 1200)
 
           const singleDerived = deriveQueuesFromRawOrders([fullOrder])
           if (singleDerived.websiteOrders.length > 0) {
@@ -3688,19 +3995,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const patchCachedRawOrder = useCallback((orderRef: string, patch: Record<string, any>) => {
     const canonicalRef = getCanonicalOrderRef(orderRef)
     if (!canonicalRef) return
-    const cachedRaw = readLocalCache<any[]>('smokey_live_cache_v4_orders_raw')
-    if (Array.isArray(cachedRaw) && cachedRaw.length > 0) {
-      let matched = false
-      const patchedRaw = cachedRaw.map(r => {
-        if (getCanonicalOrderRef(r) === canonicalRef) {
-          matched = true
-          return { ...r, ...patch }
-        }
-        return r
-      })
-      if (matched) {
-        writeLocalCache('smokey_live_cache_v4_orders_raw', patchedRaw)
-      }
+    if (latestRawOrdersRef.current.length > 0) {
+      latestRawOrdersRef.current = latestRawOrdersRef.current.map(r =>
+        getCanonicalOrderRef(r) === canonicalRef ? { ...r, ...patch } : r
+      )
     }
   }, [])
 
@@ -3708,8 +4006,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (!trip || !trip.order_ref) return
     const canonicalRef = getCanonicalOrderRef(trip.order_ref)
     if (!canonicalRef) return
-    const current = readLocalCache<Record<string, CompactRiderTrip>>('smokey_live_cache_v4_rider_trip_ledger') ||
-                    readAppSettingCache<Record<string, CompactRiderTrip>>('rider_trip_ledger', {}) || {}
+    const current = readAppSettingCache<Record<string, CompactRiderTrip>>('rider_trip_ledger', {})
     const next = {
       ...current,
       [canonicalRef]: {
@@ -3718,8 +4015,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         order_ref: canonicalRef
       }
     }
-    writeLocalCache('smokey_live_cache_v4_rider_trip_ledger', next)
-    persistAppSetting('rider_trip_ledger', next, false)
+    persistAppSetting('rider_trip_ledger', next, true)
   }, [])
 
   const broadcastOrderLifecycleUpdate = useCallback((payload: Record<string, any>) => {
@@ -3915,6 +4211,61 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return prev
     })
 
+    // 3b. Keep thirdPartyDeliveries synchronized on realtime updates
+    setThirdPartyDeliveries(prev => {
+      const existsInTp = prev.some(d => getCanonicalOrderRef(d) === ref)
+      const isIntentionalUnassign =
+        (updated.assigned_rider === 'Unassigned' && (updated.intent === 'unassign' || normDeliv === 'pending')) ||
+        updated.action === 'decline'
+      const normRiderType = updated.rider_type
+
+      if (isIntentionalUnassign || normRiderType === 'internal') {
+        if (!existsInTp) return prev
+        const next = prev.filter(d => getCanonicalOrderRef(d) !== ref)
+        writeLocalCache('smokey_live_cache_v4_third_party_deliveries', next)
+        return next
+      }
+
+      if (normRiderType === 'third_party' || existsInTp) {
+        const targetStatus: LogisticsDelivery['status'] = isDeliveredSignal
+          ? 'delivered'
+          : isInTransitSignal && hasRider
+            ? 'in_transit'
+            : hasRider
+              ? 'assigned'
+              : 'pending'
+        if (existsInTp) {
+          const next = prev.map(d => {
+            if (getCanonicalOrderRef(d) !== ref) return d
+            return {
+              ...d,
+              status: getDeliveryStatusRank(targetStatus) >= getDeliveryStatusRank(d.status) ? targetStatus : d.status,
+              rider_type: 'third_party' as const,
+              assigned_rider: riderName !== 'Unassigned' ? riderName : d.assigned_rider,
+              third_party_provider: updated.third_party_provider ?? d.third_party_provider ?? (riderName !== 'Unassigned' ? riderName : null),
+              booked_fee: updated.booked_fee !== undefined && updated.booked_fee !== null ? Number(updated.booked_fee) : d.booked_fee,
+              fee_evidence_path: sanitizeEvidencePath(updated.fee_evidence_path) || sanitizeEvidencePath(d.fee_evidence_path) || null,
+              fee_verify_status: resolveFeeVerifyStatus(updated.fee_verify_status, d.fee_verify_status, 'third_party', targetStatus === 'delivered'),
+              pickup_at: updated.pickup_at !== undefined ? updated.pickup_at : d.pickup_at,
+              delivered_at: updated.delivered_at !== undefined ? updated.delivered_at : d.delivered_at,
+              notes: updated.notes !== undefined ? updated.notes : d.notes,
+            }
+          })
+          writeLocalCache('smokey_live_cache_v4_third_party_deliveries', next)
+          return next
+        }
+
+        if (!isStorePickupOrder(updated)) {
+          const mappedTp = mapAuthoritativeOrderToThirdPartyDelivery(updated)
+          const next = deduplicateByOrderRef([mappedTp, ...prev])
+          writeLocalCache('smokey_live_cache_v4_third_party_deliveries', next)
+          return next
+        }
+      }
+
+      return prev
+    })
+
     // 4. Update storePickups
     setStorePickups(prev => {
       const next = prev.map(p => {
@@ -3940,20 +4291,11 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return next
     })
 
-    // 5. Patch single order in raw localStorage cache in-place (zero full-table re-download)
-    const cachedRaw = readLocalCache<any[]>('smokey_live_cache_v4_orders_raw')
-    if (Array.isArray(cachedRaw) && cachedRaw.length > 0) {
-      let matched = false
-      const patchedRaw = cachedRaw.map(r => {
-        if (getCanonicalOrderRef(r) === ref) {
-          matched = true
-          return { ...r, ...updated }
-        }
-        return r
-      })
-      if (matched) {
-        writeLocalCache('smokey_live_cache_v4_orders_raw', patchedRaw)
-      }
+    // 5. Patch single order in in-memory raw orders snapshot
+    if (latestRawOrdersRef.current.length > 0) {
+      latestRawOrdersRef.current = latestRawOrdersRef.current.map(r =>
+        getCanonicalOrderRef(r) === ref ? { ...r, ...updated } : r
+      )
     }
   }, [])
 
@@ -3961,33 +4303,54 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   React.useEffect(() => {
     const syncPipelineState = async () => {
       let remoteState: Record<string, OrderPipelineOverride> = {}
-      try {
-        const res = await fetch('/api/app-settings?keys=order_pipeline_state,rider_trip_ledger,fleet_riders,staff_accounts')
-        if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
-          const json = await res.json()
-          const rows = Array.isArray(json?.data) ? json.data : []
-          const remoteRow = rows.find((r: any) => r.key === 'order_pipeline_state')
-          if (remoteRow?.value && typeof remoteRow.value === 'object' && !Array.isArray(remoteRow.value)) {
-            remoteState = remoteRow.value
+      const isLocalDev = typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      if (isLocalDev) {
+        try {
+          const res = await fetch('/api/app-settings?keys=order_pipeline_state,rider_trip_ledger,fleet_riders,staff_accounts')
+          if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+            const json = await res.json()
+            const rows = Array.isArray(json?.data) ? json.data : []
+            const remoteRow = rows.find((r: any) => r.key === 'order_pipeline_state')
+            if (remoteRow?.value && typeof remoteRow.value === 'object' && !Array.isArray(remoteRow.value)) {
+              remoteState = remoteRow.value
+            }
+            const ledgerRow = rows.find((r: any) => r.key === 'rider_trip_ledger')
+            if (ledgerRow?.value && typeof ledgerRow.value === 'object') {
+              writeLocalCache('smokey_app_setting_v4_rider_trip_ledger', ledgerRow.value)
+            }
+            const fleetRow = rows.find((r: any) => r.key === 'fleet_riders')
+            if (Array.isArray(fleetRow?.value) && fleetRow.value.length > 0) {
+              const remoteById = new Map<number, any>(
+                fleetRow.value.map((r: any) => [Number(r.rider_user_id), r])
+              )
+              setRiders(prev => {
+                const merged = fleetRow.value.map((r: any) => {
+                  const local = prev.find(p => Number(p.rider_user_id) === Number(r.rider_user_id))
+                  const nextPaid = Math.max(Number(local?.paid_total || 0), Number(r.paid_total || 0))
+                  return {
+                    ...r,
+                    paid_total: nextPaid,
+                    pending_payout: Math.max(0, Number(r.lifetime_earnings || 0) - nextPaid),
+                    net_balance: Math.max(0, Number(r.lifetime_earnings || 0) - nextPaid),
+                  }
+                })
+                prev.forEach(p => {
+                  if (!remoteById.has(Number(p.rider_user_id))) merged.push(p)
+                })
+                writeLocalCache('smokey_live_cache_v4_riders', merged)
+                writeLocalCache('smokey_app_setting_v4_fleet_riders', merged)
+                return merged
+              })
+            }
+            const staffRow = rows.find((r: any) => r.key === 'staff_accounts')
+            if (Array.isArray(staffRow?.value) && staffRow.value.length > 0) {
+              // Normalized account hydration is handled exclusively by the RBAC sync block below
+            }
           }
-          const ledgerRow = rows.find((r: any) => r.key === 'rider_trip_ledger')
-          if (ledgerRow?.value && typeof ledgerRow.value === 'object') {
-            writeLocalCache('smokey_live_cache_v4_rider_trip_ledger', ledgerRow.value)
-            writeLocalCache('smokey_app_setting_v4_rider_trip_ledger', ledgerRow.value)
-          }
-          const fleetRow = rows.find((r: any) => r.key === 'fleet_riders')
-          if (Array.isArray(fleetRow?.value) && fleetRow.value.length > 0) {
-            setRiders(fleetRow.value)
-            writeLocalCache('smokey_live_cache_v4_riders', fleetRow.value)
-          }
-          const staffRow = rows.find((r: any) => r.key === 'staff_accounts')
-          if (Array.isArray(staffRow?.value) && staffRow.value.length > 0) {
-            setAccounts(staffRow.value)
-            localStorage.setItem('smokey_accounts', JSON.stringify(staffRow.value))
-          }
+        } catch {
+          // Fallback
         }
-      } catch {
-        // Fallback
       }
 
       // Direct Supabase query fallback (essential on static hosting like Cloudflare Pages)
@@ -3999,18 +4362,35 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (pipeRow?.value) remoteState = pipeRow.value
             const ledgerRow = data.find(r => r.key === 'rider_trip_ledger')
             if (ledgerRow?.value) {
-              writeLocalCache('smokey_live_cache_v4_rider_trip_ledger', ledgerRow.value)
               writeLocalCache('smokey_app_setting_v4_rider_trip_ledger', ledgerRow.value)
             }
             const fleetRow = data.find(r => r.key === 'fleet_riders')
             if (Array.isArray(fleetRow?.value) && fleetRow.value.length > 0) {
-              setRiders(fleetRow.value)
-              writeLocalCache('smokey_live_cache_v4_riders', fleetRow.value)
+              const remoteById = new Map<number, any>(
+                fleetRow.value.map((r: any) => [Number(r.rider_user_id), r])
+              )
+              setRiders(prev => {
+                const merged = fleetRow.value.map((r: any) => {
+                  const local = prev.find(p => Number(p.rider_user_id) === Number(r.rider_user_id))
+                  const nextPaid = Math.max(Number(local?.paid_total || 0), Number(r.paid_total || 0))
+                  return {
+                    ...r,
+                    paid_total: nextPaid,
+                    pending_payout: Math.max(0, Number(r.lifetime_earnings || 0) - nextPaid),
+                    net_balance: Math.max(0, Number(r.lifetime_earnings || 0) - nextPaid),
+                  }
+                })
+                prev.forEach(p => {
+                  if (!remoteById.has(Number(p.rider_user_id))) merged.push(p)
+                })
+                writeLocalCache('smokey_live_cache_v4_riders', merged)
+                writeLocalCache('smokey_app_setting_v4_fleet_riders', merged)
+                return merged
+              })
             }
             const staffRow = data.find(r => r.key === 'staff_accounts')
             if (Array.isArray(staffRow?.value) && staffRow.value.length > 0) {
-              setAccounts(staffRow.value)
-              localStorage.setItem('smokey_accounts', JSON.stringify(staffRow.value))
+              // Normalized account hydration is handled exclusively by the RBAC sync block below
             }
           }
         } catch {
@@ -4030,17 +4410,52 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           : combined
       }
       if (Object.keys(merged).length > 0) {
-        localStorage.setItem('smokey_order_pipeline_state_v4', JSON.stringify(merged))
         writeLocalCache('smokey_app_setting_v4_order_pipeline_state', merged)
-        // Re-apply pipeline overrides to cached raw orders in-memory without a redundant full DB download
-        const cachedRaw = readLocalCache<any[]>('smokey_live_cache_v4_orders_raw')
-        if (Array.isArray(cachedRaw) && cachedRaw.length > 0) {
-          const derived = deriveQueuesFromRawOrders(cachedRaw)
+        // Re-apply pipeline overrides to in-memory raw orders snapshot and merge monotonically without clobbering live queues
+        if (latestRawOrdersRef.current.length > 0) {
+          const derived = deriveQueuesFromRawOrders(latestRawOrdersRef.current)
           setWebsiteOrders(derived.websiteOrders)
-          setPackagingQueue(derived.newPackagingItems)
-          setScheduledOrders(derived.newScheduledItems)
-          setLogisticsDeliveries(derived.deliveredDeliveries)
-          setStorePickups(derived.newStorePickups)
+          setPackagingQueue(prev => mergePackagingQueueMonotonic(prev, derived.newPackagingItems))
+          setScheduledOrders(prev => {
+            const prevMap = new Map(prev.map(s => [getCanonicalOrderRef(s), s]))
+            return deduplicateByOrderRef(derived.newScheduledItems.map(item => {
+              const existing = prevMap.get(getCanonicalOrderRef(item))
+              return existing ? {
+                ...item,
+                order_status: existing.order_status !== 'payment_confirmed' ? existing.order_status : item.order_status,
+                can_start_schedule: existing.can_start_schedule || item.can_start_schedule
+              } : item
+            }))
+          })
+          setStorePickups(prev => {
+            const prevMap = new Map(prev.map(p => [getCanonicalOrderRef(p), p]))
+            return deduplicateByOrderRef(derived.newStorePickups.map(item => {
+              const existing = prevMap.get(getCanonicalOrderRef(item))
+              return existing ? {
+                ...item,
+                order_status: existing.order_status === 'collected' ? 'collected' : item.order_status,
+                collected_at: existing.collected_at || item.collected_at,
+                collected_by: existing.collected_by || item.collected_by,
+                handover_staff: existing.handover_staff || item.handover_staff,
+                collector_phone: existing.collector_phone || item.collector_phone
+              } : item
+            }))
+          })
+          setLogisticsDeliveries(prev => {
+            const prevMap = new Map(prev.map(d => [getCanonicalOrderRef(d), d]))
+            const mergedDeliv = derived.deliveredDeliveries.map(d => {
+              const prevDel = prevMap.get(getCanonicalOrderRef(d))
+              if (!prevDel) return d
+              const dbRank = getDeliveryStatusRank(d.status)
+              const prevRank = getDeliveryStatusRank(prevDel.status)
+              return dbRank >= prevRank ? d : prevDel
+            })
+            const dbRefs = new Set(mergedDeliv.map(d => getCanonicalOrderRef(d)))
+            const optimisticLocalOnly = prev.filter(
+              d => !isStorePickupOrder(d) && !dbRefs.has(getCanonicalOrderRef(d)) && isFreshOrder({ created_at: d.dispatch_date ? `${d.dispatch_date}T12:00:00.000Z` : undefined, status: 'processing' })
+            )
+            return deduplicateByOrderRef([...mergedDeliv, ...optimisticLocalOnly])
+          })
         }
       }
     }
@@ -4126,8 +4541,13 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         .catch(() => {})
     }
 
-    fetchAppSettings(['staff_accounts', 'deleted_staff_accounts', 'custom_scopes', 'fleet_riders', 'store_pickups'])
+    fetchAppSettings(['staff_accounts', 'deleted_staff_accounts', 'custom_scopes', 'role_baselines', 'fleet_riders', 'store_pickups'])
       .then(settings => {
+        if (settings.role_baselines && typeof settings.role_baselines === 'object' && !Array.isArray(settings.role_baselines)) {
+          const normalizedBaselines = normalizeRoleBaselinesMap(settings.role_baselines)
+          setRoleBaselines(normalizedBaselines)
+          localStorage.setItem('smokey_role_baselines', JSON.stringify(normalizedBaselines))
+        }
         if (Array.isArray(settings.store_pickups) && settings.store_pickups.length > 0) {
           const remotePickups = settings.store_pickups as StorePickupOrder[]
           const remoteByRef = new Map<string, StorePickupOrder>()
@@ -4227,13 +4647,27 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
           } catch {}
 
-          // 3. Merge remote riders
+          // 3. Merge remote riders (monotonic paid_total guard so a settled disbursement is never reverted downwards)
           remoteRiders.forEach(r => {
             if (r?.rider_user_id) {
               const id = Number(r.rider_user_id)
               if (!DUPLICATE_RIDER_IDS.has(id)) {
                 const local = map.get(id)
-                map.set(id, local ? { ...local, ...r } : r)
+                const mergedPaidTotal = Math.max(Number(local?.paid_total || 0), Number(r.paid_total || 0))
+                const nextLifetime = Number(r.lifetime_earnings ?? local?.lifetime_earnings ?? 0)
+                const nextPending = Math.max(0, nextLifetime - mergedPaidTotal)
+                map.set(
+                  id,
+                  local
+                    ? {
+                        ...local,
+                        ...r,
+                        paid_total: mergedPaidTotal,
+                        pending_payout: nextPending,
+                        net_balance: nextPending,
+                      }
+                    : r
+                )
               }
             }
           })
@@ -4339,6 +4773,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     refreshLiveSalesProducts(false)
     refreshWebsiteOrders(false)
+    refreshThirdPartyDeliveries()
 
     // Consolidated OrderSyncManager subscription
     OrderSyncManager.init()
@@ -4361,6 +4796,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             setWebsiteOrders(prev => prev.filter(o => o.order_ref !== ref && String(o.id) !== String(orderData.id)))
             setPackagingQueue(prev => prev.filter(p => p.order_ref !== ref && String(p.id) !== String(orderData.id)))
             setLogisticsDeliveries(prev => prev.filter(d => d.order_ref !== ref && String(d.id) !== String(orderData.id)))
+            setThirdPartyDeliveries(prev => prev.filter(d => d.order_ref !== ref && String(d.id) !== String(orderData.id)))
             setScheduledOrders(prev => prev.filter(s => s.order_ref !== ref && String(s.id) !== String(orderData.id)))
             setStorePickups(prev => prev.filter(p => p.order_ref !== ref && String(p.id) !== String(orderData.id)))
           }
@@ -4375,14 +4811,63 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         refreshLiveSalesProducts(false)
       } else if (event.event === 'system.accounts_updated') {
         const data = event.data
-        if (data?.accounts && Array.isArray(data.accounts)) {
-          const normalized = (data.accounts as AppUserAccount[]).map(normalizeAccountRecord)
-          setAccounts(normalized)
-          localStorage.setItem('smokey_accounts', JSON.stringify(normalized))
+        if (data?.roleBaselines && typeof data.roleBaselines === 'object' && !Array.isArray(data.roleBaselines)) {
+          const normalizedBaselines = normalizeRoleBaselinesMap(data.roleBaselines)
+          setRoleBaselines(normalizedBaselines)
+          localStorage.setItem('smokey_role_baselines', JSON.stringify(normalizedBaselines))
         }
         if (data?.customScopes && Array.isArray(data.customScopes)) {
-          setCustomScopes(data.customScopes)
-          localStorage.setItem('smokey_custom_scopes', JSON.stringify(data.customScopes))
+          const normalizedScopes = (data.customScopes as CustomRoleScope[]).map(s => ({
+            ...s,
+            permissions: normalizePermissionsList(s.permissions || [], s.baseRole || 'manager', true),
+          }))
+          setCustomScopes(normalizedScopes)
+          localStorage.setItem('smokey_custom_scopes', JSON.stringify(normalizedScopes))
+        }
+        if (data?.accounts && Array.isArray(data.accounts)) {
+          const incomingNormalized = (data.accounts as AppUserAccount[]).map(normalizeAccountRecord)
+          setAccounts(prev => {
+            const incomingByEmail = new Map(
+              incomingNormalized.filter(a => a?.email).map(a => [a.email.toLowerCase(), a])
+            )
+            const prevByEmail = new Map(
+              prev.filter(a => a?.email).map(a => [a.email.toLowerCase(), a])
+            )
+            const merged = Array.from(incomingByEmail.entries()).map(([emailKey, inc]) => {
+              const loc = prevByEmail.get(emailKey)
+              if (loc?.updated_at_ms && inc.updated_at_ms && loc.updated_at_ms > inc.updated_at_ms) {
+                return loc
+              }
+              return inc
+            })
+            localStorage.setItem('smokey_accounts', JSON.stringify(merged))
+            return merged
+          })
+        }
+      } else if (event.event === 'system.riders_updated') {
+        const remoteList = event.data?.fleetRiders
+        if (Array.isArray(remoteList) && remoteList.length > 0) {
+          const normalized = mapFleetRidersItems(remoteList)
+          setRiders(prev => {
+            const byId = new Map<number, RiderPayout>()
+            prev.forEach(p => byId.set(Number(p.rider_user_id), p))
+            normalized.forEach(rem => {
+              const existing = byId.get(Number(rem.rider_user_id))
+              const nextPaid = Math.max(Number(existing?.paid_total || 0), Number(rem.paid_total || 0))
+              const nextPending = Math.max(0, Number(rem.lifetime_earnings || existing?.lifetime_earnings || 0) - nextPaid)
+              byId.set(Number(rem.rider_user_id), {
+                ...(existing || rem),
+                ...rem,
+                paid_total: nextPaid,
+                pending_payout: nextPending,
+                net_balance: nextPending,
+              })
+            })
+            const next = Array.from(byId.values())
+            writeLocalCache('smokey_live_cache_v4_riders', next)
+            writeLocalCache('smokey_app_setting_v4_fleet_riders', next)
+            return next
+          })
         }
       } else if (event.event === 'system.low_stock') {
         if (!canShowOperationalAlerts()) return
@@ -4400,7 +4885,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       unsubscribeSync()
     }
-  }, [refreshLiveSalesProducts, refreshWebsiteOrders, handleIncomingNewOrder, handleOrderLifecycleChange])
+  }, [refreshLiveSalesProducts, refreshWebsiteOrders, refreshThirdPartyDeliveries, handleIncomingNewOrder, handleOrderLifecycleChange])
 
   // Offline / sleep recovery fallback: only polls if Realtime WebSocket is disconnected,
   // or reconciles once when a backgrounded tab returns after > 5 minutes.
@@ -4415,17 +4900,60 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }, 120000)
 
+    const refreshRemoteRbac = () => {
+      if (Date.now() - lastAccountsRefreshAtRef.current < 15 * 1000) return
+      lastAccountsRefreshAtRef.current = Date.now()
+      fetchAppSettings(['staff_accounts', 'deleted_staff_accounts', 'custom_scopes', 'role_baselines'])
+        .then(settings => {
+          const remoteDeleted = Array.isArray(settings.deleted_staff_accounts)
+            ? settings.deleted_staff_accounts.map((e: any) => String(e).toLowerCase())
+            : []
+          const deletedSet = new Set([...readDeletedAccountEmails(), ...remoteDeleted])
+          if (settings.role_baselines && typeof settings.role_baselines === 'object' && !Array.isArray(settings.role_baselines)) {
+            const normalizedBaselines = normalizeRoleBaselinesMap(settings.role_baselines)
+            setRoleBaselines(normalizedBaselines)
+            localStorage.setItem('smokey_role_baselines', JSON.stringify(normalizedBaselines))
+          }
+          if (Array.isArray(settings.custom_scopes) && settings.custom_scopes.length > 0) {
+            const normalizedScopes = (settings.custom_scopes as CustomRoleScope[]).map(s => ({
+              ...s,
+              permissions: normalizePermissionsList(s.permissions || [], s.baseRole || 'manager', true),
+            }))
+            setCustomScopes(normalizedScopes)
+            localStorage.setItem('smokey_custom_scopes', JSON.stringify(normalizedScopes))
+          }
+          if (Array.isArray(settings.staff_accounts) && settings.staff_accounts.length > 0) {
+            const remoteAccounts = (settings.staff_accounts as AppUserAccount[])
+              .filter(a => a?.email && !deletedSet.has(a.email.toLowerCase()))
+              .map(normalizeAccountRecord)
+            setAccounts(prev => {
+              const prevByEmail = new Map(prev.filter(a => a?.email).map(a => [a.email.toLowerCase(), a]))
+              const merged = remoteAccounts.map(rem => {
+                const loc = prevByEmail.get(rem.email.toLowerCase())
+                if (loc?.updated_at_ms && (!rem.updated_at_ms || loc.updated_at_ms > rem.updated_at_ms)) {
+                  return loc
+                }
+                return rem
+              })
+              localStorage.setItem('smokey_accounts', JSON.stringify(merged))
+              return merged
+            })
+          }
+        })
+        .catch(() => {})
+    }
+
     const handleVisibilityChange = () => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'visible' &&
-        (!isOrdersRealtimeConnectedRef.current || Date.now() - lastOrdersRefreshAtRef.current > 30 * 1000)
-      ) {
-        refreshWebsiteOrders(false)
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        refreshRemoteRbac()
+        if (!isOrdersRealtimeConnectedRef.current || Date.now() - lastOrdersRefreshAtRef.current > 30 * 1000) {
+          refreshWebsiteOrders(false)
+        }
       }
     }
 
     const handleWindowFocus = () => {
+      refreshRemoteRbac()
       if (Date.now() - lastOrdersRefreshAtRef.current > 30 * 1000) {
         refreshWebsiteOrders(false)
       }
@@ -4498,6 +5026,13 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const parsed = JSON.parse(e.newValue)
           if (Array.isArray(parsed) && parsed.length > 0) {
             setCustomScopes(parsed)
+          }
+        } catch {}
+      } else if (e.key === 'smokey_role_baselines' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue)
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            setRoleBaselines(normalizeRoleBaselinesMap(parsed))
           }
         } catch {}
       }
@@ -4691,6 +5226,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     localStorage.setItem('smokey_active_account', matchedAccount.email)
     setIsAuthenticated(true)
 
+    // Do NOT overwrite remote app_settings.staff_accounts during login before hydrating latest remote permissions.
     setAccounts(prev => {
       const updated = prev.map(a =>
         a.email.toLowerCase() === matchedAccount.email.toLowerCase()
@@ -4698,13 +5234,17 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           : a
       )
       localStorage.setItem('smokey_accounts', JSON.stringify(updated))
-      persistAppSetting('staff_accounts', updated, true)
       return updated
     })
 
-    // Background sync latest remote account permissions on sign-in
-    fetchAppSettings(['staff_accounts', 'custom_scopes'])
+    // Authoritative sync of remote permissions, custom scopes & role baselines on sign-in
+    fetchAppSettings(['staff_accounts', 'deleted_staff_accounts', 'custom_scopes', 'role_baselines'])
       .then(settings => {
+        if (settings.role_baselines && typeof settings.role_baselines === 'object' && !Array.isArray(settings.role_baselines)) {
+          const normalizedBaselines = normalizeRoleBaselinesMap(settings.role_baselines)
+          setRoleBaselines(normalizedBaselines)
+          localStorage.setItem('smokey_role_baselines', JSON.stringify(normalizedBaselines))
+        }
         if (Array.isArray(settings.custom_scopes) && settings.custom_scopes.length > 0) {
           const normalizedScopes = (settings.custom_scopes as CustomRoleScope[]).map(s => ({
             ...s,
@@ -4713,12 +5253,20 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           setCustomScopes(normalizedScopes)
           localStorage.setItem('smokey_custom_scopes', JSON.stringify(normalizedScopes))
         }
+        const remoteDeleted = Array.isArray(settings.deleted_staff_accounts)
+          ? settings.deleted_staff_accounts.map((e: any) => String(e).toLowerCase())
+          : []
+        const deletedSet = new Set([...readDeletedAccountEmails(), ...remoteDeleted])
         if (Array.isArray(settings.staff_accounts) && settings.staff_accounts.length > 0) {
           setAccounts(prev => {
             const map = new Map<string, AppUserAccount>()
-            prev.forEach(a => map.set(a.email.toLowerCase(), normalizeAccountRecord(a)))
+            prev.forEach(a => {
+              if (a?.email && !deletedSet.has(a.email.toLowerCase())) {
+                map.set(a.email.toLowerCase(), normalizeAccountRecord(a))
+              }
+            })
             ;(settings.staff_accounts as AppUserAccount[]).forEach(rem => {
-              if (!rem?.email) return
+              if (!rem?.email || deletedSet.has(rem.email.toLowerCase())) return
               const key = rem.email.toLowerCase()
               const loc = map.get(key)
               const normRem = normalizeAccountRecord(rem)
@@ -4919,7 +5467,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       username: newAcc.username || newAcc.email.split('@')[0].toLowerCase(),
       password: newAcc.password || newAcc.temporary_password || 'Smokey@2026',
       temporary_password: newAcc.temporary_password || newAcc.password || 'Smokey@2026',
-      permissions: newAcc.permissions || ROLE_DEFAULT_PERMISSIONS[newAcc.role] || [],
+      permissions: newAcc.permissions || roleBaselines[newAcc.role] || ROLE_DEFAULT_PERMISSIONS[newAcc.role] || [],
       overview_granular_configured: true,
       updated_at_ms: Date.now(),
     })
@@ -4943,13 +5491,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       localStorage.setItem('smokey_accounts', JSON.stringify(updated))
       persistAppSetting('staff_accounts', updated, true)
-      if (broadcastChannelRef.current) {
-        broadcastChannelRef.current.send({
-          type: 'broadcast',
-          event: 'accounts_permissions_updated',
-          payload: { accounts: updated },
-        }).catch(() => {})
-      }
+      OrderSyncManager.broadcastAccountsUpdate({ accounts: updated }).catch(() => {})
       return updated
     })
     showToast(`Created ${accountWithPermissions.roleLabel} account for ${accountWithPermissions.name || accountWithPermissions.email}`, 'success')
@@ -4962,7 +5504,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (a.email.toLowerCase() === email.toLowerCase()) {
           const merged: AppUserAccount = { ...a, ...updates, updated_at_ms: Date.now() }
           if (updates.role && !updates.permissions && updates.role !== a.role) {
-            merged.permissions = normalizePermissionsList(ROLE_DEFAULT_PERMISSIONS[updates.role] || [], updates.role, true)
+            merged.permissions = normalizePermissionsList(roleBaselines[updates.role] || ROLE_DEFAULT_PERMISSIONS[updates.role] || [], updates.role, true)
             merged.overview_granular_configured = true
           } else if (Array.isArray(updates.permissions)) {
             merged.permissions = normalizePermissionsList(updates.permissions, merged.role, true)
@@ -4977,13 +5519,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       })
       localStorage.setItem('smokey_accounts', JSON.stringify(updated))
       persistAppSetting('staff_accounts', updated, true)
-      if (broadcastChannelRef.current) {
-        broadcastChannelRef.current.send({
-          type: 'broadcast',
-          event: 'accounts_permissions_updated',
-          payload: { accounts: updated },
-        }).catch(() => {})
-      }
+      OrderSyncManager.broadcastAccountsUpdate({ accounts: updated }).catch(() => {})
       return updated
     })
 
@@ -5006,6 +5542,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const updated = prev.filter(a => a.email.toLowerCase() !== email.toLowerCase())
       localStorage.setItem('smokey_accounts', JSON.stringify(updated))
       persistAppSetting('staff_accounts', updated, true)
+      OrderSyncManager.broadcastAccountsUpdate({ accounts: updated }).catch(() => {})
       return updated
     })
 
@@ -5067,8 +5604,8 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const hasPermission = React.useCallback(
     (permIdOrLabel: string, account: AppUserAccount = currentAccount): boolean => {
       if (!account) return false
-      // 1. Super Admin possesses all privileges
-      if (account.role === 'admin') return true
+      // 1. Root Super Admin (fivedigita@gmail.com) remains immune to lockout; other admin-role accounts honor toggled permissions
+      if (isRootSuperAdmin(account)) return true
 
       const cleanInput = permIdOrLabel.trim()
       const resolvedId = PERMISSION_LABEL_TO_ID[cleanInput] || cleanInput
@@ -5126,7 +5663,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const hasAnyPermission = React.useCallback(
     (perms: string[], account: AppUserAccount = currentAccount): boolean => {
       if (!account) return false
-      if (account.role === 'admin') return true
+      if (isRootSuperAdmin(account)) return true
       return perms.some(p => hasPermission(p, account))
     },
     [hasPermission, currentAccount]
@@ -5135,7 +5672,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const hasAllPermissions = React.useCallback(
     (perms: string[], account: AppUserAccount = currentAccount): boolean => {
       if (!account) return false
-      if (account.role === 'admin') return true
+      if (isRootSuperAdmin(account)) return true
       return perms.every(p => hasPermission(p, account))
     },
     [hasPermission, currentAccount]
@@ -5153,7 +5690,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const isRouteAllowed = React.useCallback(
     (path: string, account: AppUserAccount = currentAccount): boolean => {
       if (!account) return false
-      if (account.role === 'admin') return true
+      if (isRootSuperAdmin(account)) return true
 
       const normalizedPath = path.split('?')[0].split('#')[0]
 
@@ -5257,7 +5794,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const getRoleAuthorizedRoutes = React.useCallback(
     (role?: UserRole): string[] => {
       const targetRole = role || currentAccount?.role || 'admin'
-      if (targetRole === 'admin') {
+      if (isRootSuperAdmin(currentAccount) && (!role || role === 'admin')) {
         return [
           '/overview',
           '/sales/orders',
@@ -5343,13 +5880,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const updated = [...prev, newScope]
       localStorage.setItem('smokey_custom_scopes', JSON.stringify(updated))
       persistAppSetting('custom_scopes', updated, true)
-      if (broadcastChannelRef.current) {
-        broadcastChannelRef.current.send({
-          type: 'broadcast',
-          event: 'accounts_permissions_updated',
-          payload: { customScopes: updated },
-        }).catch(() => {})
-      }
+      OrderSyncManager.broadcastAccountsUpdate({ customScopes: updated }).catch(() => {})
       return updated
     })
     showToast(`Custom scope "${newScope.label}" successfully created`, 'success')
@@ -5357,19 +5888,18 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [showToast])
 
   const updateCustomScope = React.useCallback((id: string, updates: Partial<CustomRoleScope>) => {
+    const existingScope = customScopes.find(s => s.id === id)
     const normalizedUpdates = updates.permissions
-      ? { ...updates, permissions: normalizePermissionsList(updates.permissions, updates.baseRole || 'manager', true) }
+      ? { ...updates, permissions: normalizePermissionsList(updates.permissions, updates.baseRole || existingScope?.baseRole || 'manager', true) }
       : updates
+    let nextCustomScopesSnapshot: CustomRoleScope[] | undefined
     setCustomScopes(prev => {
       const updated = prev.map(s => s.id === id ? { ...s, ...normalizedUpdates } : s)
+      nextCustomScopesSnapshot = updated
       localStorage.setItem('smokey_custom_scopes', JSON.stringify(updated))
       persistAppSetting('custom_scopes', updated, true)
-      if (broadcastChannelRef.current) {
-        broadcastChannelRef.current.send({
-          type: 'broadcast',
-          event: 'accounts_permissions_updated',
-          payload: { customScopes: updated },
-        }).catch(() => {})
+      if (!normalizedUpdates.permissions) {
+        OrderSyncManager.broadcastAccountsUpdate({ customScopes: updated }).catch(() => {})
       }
       return updated
     })
@@ -5378,7 +5908,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setAccounts(prev => {
         let changed = false
         const updated = prev.map(a => {
-          if (a.scope_id === id) {
+          if (a.scope_id === id && !isRootSuperAdmin(a)) {
             changed = true
             return {
               ...a,
@@ -5392,25 +5922,61 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (changed) {
           localStorage.setItem('smokey_accounts', JSON.stringify(updated))
           persistAppSetting('staff_accounts', updated, true)
-          if (broadcastChannelRef.current) {
-            broadcastChannelRef.current.send({
-              type: 'broadcast',
-              event: 'accounts_permissions_updated',
-              payload: { accounts: updated },
-            }).catch(() => {})
-          }
         }
+        OrderSyncManager.broadcastAccountsUpdate({
+          customScopes: nextCustomScopesSnapshot,
+          ...(changed ? { accounts: updated } : {}),
+        }).catch(() => {})
         return changed ? updated : prev
       })
     }
     showToast('Scope policies updated successfully', 'success')
-  }, [showToast])
+  }, [customScopes, showToast])
+
+  const updateRoleBaseline = React.useCallback((role: UserRole, permissions: string[]) => {
+    const normalizedPerms = normalizePermissionsList(permissions, role, true)
+    let nextBaselinesSnapshot: Record<UserRole, string[]> | undefined
+    setRoleBaselines(prev => {
+      const updated = { ...prev, [role]: normalizedPerms }
+      nextBaselinesSnapshot = updated
+      localStorage.setItem('smokey_role_baselines', JSON.stringify(updated))
+      persistAppSetting('role_baselines', updated, true)
+      return updated
+    })
+    accountsHydratedRef.current = true
+    setAccounts(prev => {
+      let changed = false
+      const updated = prev.map(a => {
+        // Apply to all non-custom-scoped accounts with this role, leaving Root Super Admin immune
+        if (a.role === role && !a.scope_id && !isRootSuperAdmin(a)) {
+          changed = true
+          return {
+            ...a,
+            permissions: normalizedPerms,
+            overview_granular_configured: true,
+            updated_at_ms: Date.now(),
+          }
+        }
+        return a
+      })
+      if (changed) {
+        localStorage.setItem('smokey_accounts', JSON.stringify(updated))
+        persistAppSetting('staff_accounts', updated, true)
+      }
+      OrderSyncManager.broadcastAccountsUpdate({
+        roleBaselines: nextBaselinesSnapshot,
+        ...(changed ? { accounts: updated } : {}),
+      }).catch(() => {})
+      return changed ? updated : prev
+    })
+  }, [])
 
   const deleteCustomScope = React.useCallback((id: string): boolean => {
     setCustomScopes(prev => {
       const updated = prev.filter(s => s.id !== id)
       localStorage.setItem('smokey_custom_scopes', JSON.stringify(updated))
-      persistAppSetting('custom_scopes', updated)
+      persistAppSetting('custom_scopes', updated, true)
+      OrderSyncManager.broadcastAccountsUpdate({ customScopes: updated }).catch(() => {})
       return updated
     })
     showToast('Custom scope removed', 'info')
@@ -7040,7 +7606,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return next
     })
     setLiveSalesProducts(prev => prev.map(updateProd))
-    // Standalone ops sales inventory: persisted immediately to inventory_sales in app_settings without mutating products.stock
+    Promise.resolve(supabase.from('products').update({ stock: newQty }).eq('id', productId)).catch(() => {})
 
     const newMovement: SalesMovement = {
       id: Date.now() + Math.floor(Math.random() * 1000),
@@ -7092,6 +7658,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         qty_allocated: 0,
         qty_available: stock,
         inventory_value: stock * product.selling_price,
+        category_name: product.category_name ?? '',
         is_active: product.is_active !== undefined ? product.is_active : 1
       }
       setSalesProducts(prev => {
@@ -8031,10 +8598,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     fulfilledQty: number,
     notes?: string
   ): boolean => {
-    // Inventory role check: require inventory, admin, or manager role
-    const role = currentAccount?.role
-    const hasInventoryRole = role === 'inventory' || role === 'admin' || role === 'manager' || hasPermission('perm_intake')
-    if (!hasInventoryRole) {
+    if (!hasPermission('perm_intake')) {
       showToast('Action restricted: Only Central Storekeeper or Inventory Manager accounts can disburse warehouse stock.', 'error')
       return false
     }
@@ -8121,9 +8685,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     requisitionId: string,
     rejectionReason: string
   ): boolean => {
-    const role = currentAccount?.role
-    const hasInventoryRole = role === 'inventory' || role === 'admin' || role === 'manager' || hasPermission('perm_intake')
-    if (!hasInventoryRole) {
+    if (!hasPermission('perm_intake')) {
       showToast('Action restricted: Only Central Storekeeper or Inventory Manager accounts can review requisitions.', 'error')
       return false
     }
@@ -8568,8 +9130,12 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       order_status: "in_packaging",
       packaging_materials_picked: materials
     })
-    persistOrderUpdateToBackend(orderRef, {
-      packaging_status: "in_packaging"
+    OrderLifecycleService.updateOrderOpsStatus(orderRef, {
+      packagingStatus: 'in_packaging'
+    }).then(res => {
+      if (!res.success) {
+        console.warn(`[startPackagingOrder] Could not persist in_packaging for #${orderRef}:`, res.message)
+      }
     })
   }
 
@@ -8834,18 +9400,18 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // LOGISTICS MUTATIONS
   // -------------------------------------------------------------
 
-  const assignRider = (
+  const assignRider = async (
     deliveryId: number,
     riderType: 'internal' | 'third_party',
     riderName: string,
     riderId?: number,
     bookedFee?: number,
     feeEvidencePath?: string
-  ) => {
+  ): Promise<boolean> => {
     const cleanRiderName = String(riderName || '').trim()
     if (!cleanRiderName || cleanRiderName === 'Unassigned') {
       showToast('Please select a valid rider or courier before assigning.', 'error', 'Invalid Rider')
-      return
+      return false
     }
 
     const numericRiderId = riderId !== undefined ? Number(riderId) : undefined
@@ -8853,7 +9419,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const targetRider = riders.find(r => Number(r.rider_user_id) === numericRiderId)
       if (!targetRider || targetRider.status === 'offline') {
         showToast('Selected in-house rider is currently unavailable or offline.', 'error', 'Rider Unavailable')
-        return
+        return false
       }
     }
 
@@ -8874,7 +9440,24 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     // Guard against assigning a rider to an order that has not completed packaging yet
     if (!targetDel && fallbackPkgOrder && fallbackPkgOrder.order_status !== 'packaged') {
       showToast(`Order #${canonicalRef} must complete Packaging Execution before a rider can be assigned.`, 'error', 'Not Eligible for Dispatch')
-      return
+      return false
+    }
+
+    const resolvedEvidencePath = sanitizeEvidencePath(feeEvidencePath) || sanitizeEvidencePath(targetDel?.fee_evidence_path) || null
+    const resolvedVerifyStatus = riderType === 'third_party' ? 'pending' : 'none'
+
+    // Server-first atomic RPC: persist before committing local state or caches
+    const assignRes = await OrderLifecycleService.assignOrderRider(canonicalRef, {
+      riderType,
+      riderName: cleanRiderName,
+      riderId: numericRiderId ?? null,
+      bookedFee: bookedFee ?? null,
+      feeEvidencePath: resolvedEvidencePath,
+    })
+
+    if (!assignRes.success) {
+      showToast(assignRes.message || `Failed to persist rider assignment for #${canonicalRef} to database.`, 'error', 'Assignment Sync Error')
+      return false
     }
 
     setLogisticsDeliveries(prev => {
@@ -8934,8 +9517,46 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return next
     })
 
-    const resolvedEvidencePath = feeEvidencePath || targetDel?.fee_evidence_path || null
-    const resolvedVerifyStatus = riderType === 'third_party' ? 'pending' : 'none'
+    if (riderType === 'third_party') {
+      const numericOrderId = extractNumericOrderId(canonicalRef, deliveryId)
+      const tpEntry: LogisticsDelivery = {
+        id: numericOrderId,
+        delivery_ref: `DEL-${numericOrderId}`,
+        order_id: numericOrderId,
+        order_ref: canonicalRef,
+        customer_name: targetDel?.customer_name || fallbackWebOrder?.customer_name || fallbackPkgOrder?.customer_name || 'Storefront Customer',
+        phone: targetDel?.phone || fallbackWebOrder?.phone || fallbackPkgOrder?.phone || 'N/A',
+        address: targetDel?.address || fallbackWebOrder?.address || fallbackPkgOrder?.address || 'Lagos Delivery',
+        total_amount: targetDel?.total_amount || fallbackWebOrder?.total_amount || fallbackPkgOrder?.total_amount || 0,
+        delivery_fee: targetDel?.delivery_fee || fallbackWebOrder?.delivery_fee || fallbackPkgOrder?.delivery_fee || 3000,
+        booked_fee: bookedFee ?? targetDel?.booked_fee ?? null,
+        rider_type: 'third_party',
+        assigned_rider: cleanRiderName,
+        assigned_rider_id: undefined,
+        third_party_provider: cleanRiderName,
+        status: targetDel?.status === 'delivered' ? 'delivered' : (targetDel?.status === 'in_transit' ? 'in_transit' : 'assigned'),
+        dispatch_date: targetDel?.dispatch_date || new Date().toISOString().split('T')[0],
+        pickup_at: targetDel?.pickup_at || null,
+        delivered_at: targetDel?.delivered_at || null,
+        fee_evidence_path: resolvedEvidencePath,
+        fee_verify_status: resolvedVerifyStatus,
+        items_summary: targetDel?.items_summary || fallbackWebOrder?.items_summary || fallbackPkgOrder?.items_summary || '',
+        notes: targetDel?.notes,
+      }
+      setThirdPartyDeliveries(prev => {
+        const next = deduplicateByOrderRef([tpEntry, ...prev])
+        writeLocalCache('smokey_live_cache_v4_third_party_deliveries', next)
+        return next
+      })
+      refreshThirdPartyDeliveries()
+    } else {
+      setThirdPartyDeliveries(prev => {
+        if (!prev.some(d => getCanonicalOrderRef(d) === canonicalRef)) return prev
+        const next = prev.filter(d => getCanonicalOrderRef(d) !== canonicalRef)
+        writeLocalCache('smokey_live_cache_v4_third_party_deliveries', next)
+        return next
+      })
+    }
 
     updateOrderPipelineState(canonicalRef, {
       order_status: "packaged",
@@ -8964,22 +9585,6 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       rider_name: cleanRiderName,
       rider_id: numericRiderId,
       packaging_status: 'packaged'
-    })
-
-    persistOrderUpdateToBackend(canonicalRef, {
-      packaging_status: "packaged",
-      delivery_status: "Assigned",
-      rider_name: cleanRiderName,
-      rider_id: numericRiderId ?? null,
-      rider_type: riderType,
-      third_party_provider: riderType === 'third_party' ? cleanRiderName : null,
-      booked_fee: bookedFee || null,
-      fee_evidence_path: resolvedEvidencePath,
-      fee_verify_status: resolvedVerifyStatus
-    }).then(ok => {
-      if (!ok) {
-        showToast(`Failed to persist rider assignment for #${canonicalRef} to database.`, 'error', 'Assignment Sync Error')
-      }
     })
 
     broadcastOrderLifecycleUpdate({
@@ -9015,6 +9620,8 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (riderType === 'internal' && numericRiderId) {
       setRiders(prev => prev.map(r => Number(r.rider_user_id) === numericRiderId ? { ...r, active_assignments: r.active_assignments + 1, status: "on_trip" } : r))
     }
+
+    return true
   }
 
   const resolveDeliveryRecord = async (
@@ -9068,8 +9675,8 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
 
-    // 4. Raw orders local cache check
-    const rawOrders = readLocalCache<any[]>('smokey_live_cache_v4_orders_raw') || []
+    // 4. In-memory raw orders snapshot check
+    const rawOrders = latestRawOrdersRef.current
     const rawMatch = rawOrders.find(
       r => (strRef && getCanonicalOrderRef(r) === strRef) || r.id === numId || extractNumericOrderId(r.id) === numId
     )
@@ -9179,6 +9786,13 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const canonicalRef = getCanonicalOrderRef(delivery)
     const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
 
+    // Server-first atomic RPC before mutating state/caches
+    const collectResult = await OrderLifecycleService.confirmRiderCollection(canonicalRef)
+    if (!collectResult.success) {
+      showToast(collectResult.message || `Failed to persist collection status for #${canonicalRef} to database.`, 'error', 'Persistence Error')
+      return false
+    }
+
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => d.id === delivery.id || getCanonicalOrderRef(d) === canonicalRef)
       let next: LogisticsDelivery[]
@@ -9217,11 +9831,6 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       pickup_at: nowTime
     })
 
-    const collectResult = await OrderLifecycleService.confirmRiderCollection(canonicalRef)
-    if (!collectResult.success) {
-      showToast(`Warning: Failed to persist collection status for #${canonicalRef} to database: ${collectResult.message}`, 'error', 'Persistence Error')
-    }
-
     broadcastOrderLifecycleUpdate({
       id: canonicalRef,
       order_ref: canonicalRef,
@@ -9253,7 +9862,18 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   ): Promise<boolean> => {
     const delivery = await resolveDeliveryRecord(deliveryIdOrRef, fallbackDelivery)
     const canonicalRef = delivery ? getCanonicalOrderRef(delivery) : getCanonicalOrderRef(deliveryIdOrRef)
+    if (!canonicalRef) {
+      showToast('Cannot locate order to accept delivery', 'error')
+      return false
+    }
     const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
+
+    // Server-first atomic RPC before mutating state/caches
+    const acceptResult = await OrderLifecycleService.acceptOrderDelivery(canonicalRef)
+    if (!acceptResult.success) {
+      showToast(acceptResult.message || `Failed to accept delivery for #${canonicalRef} in database`, 'error')
+      return false
+    }
 
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => (delivery && d.id === delivery.id) || getCanonicalOrderRef(d) === canonicalRef)
@@ -9278,57 +9898,52 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return next
     })
 
-    if (canonicalRef) {
-      updateOrderPipelineState(canonicalRef, {
-        order_status: "packaged",
-        delivery_status: "in_transit",
-        pickup_at: nowTime
-      })
-      updateRiderTripLedger({
+    updateOrderPipelineState(canonicalRef, {
+      order_status: "packaged",
+      delivery_status: "in_transit",
+      pickup_at: nowTime
+    })
+    updateRiderTripLedger({
+      order_ref: canonicalRef,
+      status: 'in_transit',
+      pickup_at: nowTime
+    })
+    patchCachedRawOrder(canonicalRef, {
+      packaging_status: 'packaged',
+      delivery_status: 'In Transit',
+      status: 'in_transit',
+      pickup_at: nowTime
+    })
+    if (delivery) {
+      broadcastOrderLifecycleUpdate({
+        id: canonicalRef,
         order_ref: canonicalRef,
-        status: 'in_transit',
+        packaging_status: "packaged",
+        order_status: "packaged",
+        delivery_status: "In Transit",
+        rider_name: delivery.assigned_rider,
+        assigned_rider: delivery.assigned_rider,
+        assigned_rider_id: delivery.assigned_rider_id,
+        rider_type: delivery.rider_type,
         pickup_at: nowTime
-      })
-      patchCachedRawOrder(canonicalRef, {
-        packaging_status: 'packaged',
-        delivery_status: 'In Transit',
-        status: 'in_transit',
-        pickup_at: nowTime
-      })
-      const acceptResult = await OrderLifecycleService.acceptOrderDelivery(canonicalRef)
-      if (!acceptResult.success) {
-        showToast(`Warning: Failed to accept delivery for #${canonicalRef} in database: ${acceptResult.message}`, 'error')
-      }
-      if (delivery) {
-        broadcastOrderLifecycleUpdate({
-          id: canonicalRef,
-          order_ref: canonicalRef,
-          packaging_status: "packaged",
-          order_status: "packaged",
-          delivery_status: "In Transit",
-          rider_name: delivery.assigned_rider,
-          assigned_rider: delivery.assigned_rider,
-          assigned_rider_id: delivery.assigned_rider_id,
-          rider_type: delivery.rider_type,
-          pickup_at: nowTime
-        })
-      }
-      setWebsiteOrders(prev => {
-        const next = prev.map(w => getCanonicalOrderRef(w) === canonicalRef ? {
-          ...w,
-          fulfillment_status: "in_transit" as const
-        } : w)
-        writeLocalCache('smokey_live_cache_v4_website_orders', next)
-        return next
       })
     }
+    setWebsiteOrders(prev => {
+      const next = prev.map(w => getCanonicalOrderRef(w) === canonicalRef ? {
+        ...w,
+        fulfillment_status: "in_transit" as const
+      } : w)
+      writeLocalCache('smokey_live_cache_v4_website_orders', next)
+      return next
+    })
     showToast(`Order #${canonicalRef} accepted — moved to In-Transit`, 'success')
     return true
   }
 
   const markDelivered = async (
     deliveryIdOrRef: number | string,
-    fallbackDelivery?: LogisticsDelivery
+    fallbackDelivery?: LogisticsDelivery,
+    pinOptions?: { pin?: string; overrideReason?: string; verifiedBy?: string }
   ): Promise<boolean> => {
     const delivery = await resolveDeliveryRecord(deliveryIdOrRef, fallbackDelivery)
     if (!delivery) {
@@ -9338,6 +9953,20 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const canonicalRef = getCanonicalOrderRef(delivery)
     const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
+
+    const deliverResult = pinOptions
+      ? await OrderLifecycleService.verifyAndCompleteDelivery(
+          canonicalRef,
+          pinOptions.pin || '',
+          pinOptions.verifiedBy || delivery.assigned_rider || currentAccount?.name,
+          pinOptions.overrideReason
+        )
+      : await OrderLifecycleService.markOrderDelivered(canonicalRef)
+
+    if (!deliverResult.success) {
+      showToast(deliverResult.message || `Failed to verify delivery for #${canonicalRef}`, 'error', 'Delivery PIN Required')
+      return false
+    }
 
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => d.id === delivery.id || getCanonicalOrderRef(d) === canonicalRef)
@@ -9382,11 +10011,6 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       delivery_status: "Delivered",
       delivered_at: nowTime
     })
-
-    const deliverResult = await OrderLifecycleService.markOrderDelivered(canonicalRef)
-    if (!deliverResult.success) {
-      showToast(`Warning: Failed to persist delivered status for #${canonicalRef} to database: ${deliverResult.message}`, 'error', 'Persistence Error')
-    }
 
     broadcastOrderLifecycleUpdate({
       id: canonicalRef,
@@ -9434,6 +10058,13 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const canonicalRef = getCanonicalOrderRef(delivery)
 
+    // Server-first atomic RPC before mutating state/caches
+    const declineResult = await OrderLifecycleService.declineOrderDelivery(canonicalRef, reason)
+    if (!declineResult.success) {
+      showToast(declineResult.message || `Failed to persist declined status for #${canonicalRef} to database`, 'error')
+      return false
+    }
+
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => d.id === delivery.id || getCanonicalOrderRef(d) === canonicalRef)
       let next: LogisticsDelivery[]
@@ -9480,10 +10111,6 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       rider_name: null,
       rider_id: null
     })
-    const declineResult = await OrderLifecycleService.declineOrderDelivery(canonicalRef, reason)
-    if (!declineResult.success) {
-      showToast(`Warning: Failed to persist declined status for #${canonicalRef} to database: ${declineResult.message}`, 'error')
-    }
     broadcastOrderLifecycleUpdate({
       id: canonicalRef,
       order_ref: canonicalRef,
@@ -9545,12 +10172,23 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     canonicalRef = delivery ? getCanonicalOrderRef(delivery) : (webOrder ? getCanonicalOrderRef(webOrder) : (strRef || `SHD-${numId}`))
     prevRiderId = delivery?.assigned_rider_id
 
+    // Server-first atomic RPC before mutating state/caches
+    const unassignRes = await OrderLifecycleService.unassignOrderRider(canonicalRef)
+    if (!unassignRes.success) {
+      showToast(unassignRes.message || `Failed to unassign rider for #${canonicalRef} in database`, 'error')
+      return false
+    }
+
     // Update logistics deliveries state
     setLogisticsDeliveries(prev => {
       const next = prev.map(d => (getCanonicalOrderRef(d) === canonicalRef || d.id === numId) ? {
         ...d,
         assigned_rider: 'Unassigned',
         assigned_rider_id: undefined,
+        rider_type: 'internal' as const,
+        third_party_provider: null,
+        booked_fee: null,
+        fee_verify_status: 'none' as const,
         status: 'pending' as const,
         pickup_at: null,
       } : d)
@@ -9558,10 +10196,21 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return next
     })
 
+    setThirdPartyDeliveries(prev => {
+      if (!prev.some(d => getCanonicalOrderRef(d) === canonicalRef || d.id === numId)) return prev
+      const next = prev.filter(d => getCanonicalOrderRef(d) !== canonicalRef && d.id !== numId)
+      writeLocalCache('smokey_live_cache_v4_third_party_deliveries', next)
+      return next
+    })
+
     // Update order pipeline state with intentional unassign
     updateOrderPipelineState(canonicalRef, {
       order_status: 'packaged',
       delivery_status: 'pending',
+      rider_type: 'internal',
+      third_party_provider: null,
+      booked_fee: null,
+      fee_verify_status: 'none',
       assigned_rider: 'Unassigned',
       assigned_rider_id: undefined,
       pickup_at: null,
@@ -9577,18 +10226,13 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     // Patch cached raw order
     patchCachedRawOrder(canonicalRef, {
-      delivery_status: 'Pending',
-      rider_name: null,
-      rider_id: null
-    })
-
-    // Update Supabase
-    await persistOrderUpdateToBackend(canonicalRef, {
-      packaging_status: 'packaged',
       delivery_status: 'Ready for Dispatch',
       rider_name: null,
       rider_id: null,
-      pickup_at: null
+      rider_type: 'internal',
+      third_party_provider: null,
+      booked_fee: null,
+      fee_verify_status: 'none',
     })
 
     // Broadcast update across all sessions
@@ -9677,8 +10321,12 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       scheduled_released: true,
       order_status: 'ready_for_fulfillment'
     })
-    persistOrderUpdateToBackend(order.order_ref, {
-      delivery_status: 'In Packaging Queue'
+    OrderLifecycleService.updateOrderOpsStatus(order.order_ref, {
+      deliveryStatus: 'In Packaging Queue'
+    }).then(res => {
+      if (!res.success) {
+        console.warn(`[startScheduledOrder] Failed to update queue status for #${order.order_ref}:`, res.message)
+      }
     })
     setScheduledOrders(prev => prev.map(o => o.id === orderId ? { ...o, order_status: "in_queue", can_start_schedule: true } : o))
     showToast(`Order #${order.order_ref} sent to packaging queue`, 'success')
@@ -9712,31 +10360,21 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       const auditLog = `[Scheduled Delivery: ${fullSchedStr}] [Rescheduled by ${staffName} at ${timeStr}]`
 
-      // 1. Update Supabase orders table & backend API
-      persistOrderUpdateToBackend(orderRef, {
-        scheduled_delivery_date: cleanDatePart,
-        delivery_status: 'Rescheduled',
-        delivery_rescheduled_at: new Date().toISOString(),
-        delivery_rescheduled_by: staffName,
-        notes: notes ? `${notes}\n${auditLog}` : auditLog
-      })
+      const nextNotes = notes ? `${notes}\n${auditLog}` : auditLog
+
+      // 1. Update Supabase orders table via SECURITY DEFINER RPC
       updateOrderPipelineState(orderRef, {
         scheduled_released: false
       })
 
-      try {
-        await supabase
-          .from('orders')
-          .update({
-            scheduled_delivery_date: cleanDatePart,
-            delivery_status: 'Rescheduled',
-            delivery_rescheduled_at: new Date().toISOString(),
-            delivery_rescheduled_by: staffName,
-            notes: notes ? `${notes}\n${auditLog}` : auditLog
-          })
-          .eq('id', orderRef)
-      } catch (dbErr) {
-        console.warn('Supabase order reschedule update failed, applying in memory:', dbErr)
+      const reschedResult = await OrderLifecycleService.updateOrderOpsStatus(orderRef, {
+        deliveryStatus: 'Rescheduled',
+        scheduledDeliveryDate: cleanDatePart,
+        deliveryRescheduledBy: staffName,
+        notes: nextNotes,
+      })
+      if (!reschedResult.success) {
+        console.warn('Supabase order reschedule update failed, applying in memory:', reschedResult.message)
       }
 
       // 2. Remove from packaging queue if currently queued
@@ -9785,32 +10423,91 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }
 
-  const payAndResetRider = (riderId: number) => {
-    const rider = riders.find(r => r.rider_user_id === riderId)
-    if (!rider) return
-    const payoutAmount = rider.pending_payout
+  const payAndResetRider = async (riderId: number): Promise<boolean> => {
+    const rider = riders.find(r => Number(r.rider_user_id) === Number(riderId))
+    if (!rider) {
+      showToast('Rider profile not found', 'error')
+      return false
+    }
+    const payoutAmount = Math.max(0, Number(rider.pending_payout || 0))
+    const actorName = currentAccount?.name || currentAccount?.email || 'Admin'
 
-    setRiders(prev => prev.map(r => {
-      if (r.rider_user_id !== riderId) return r
-      return {
-        ...r,
-        paid_total: (r.paid_total || 0) + r.pending_payout,
-        pending_payout: 0,
-        net_balance: 0
+    try {
+      // Server-first atomic RPC: locks fleet_riders FOR UPDATE, increments paid_total & logs audit entry
+      const { data, error } = await supabase.rpc('disburse_rider_payout', {
+        p_rider_user_id: Number(riderId),
+        p_amount: payoutAmount,
+        p_disbursed_by: actorName,
+      })
+
+      if (error || !data?.success) {
+        showToast(
+          error?.message || data?.message || `Failed to disburse payout for ${rider.rider_name}`,
+          'error',
+          'Disbursement Failed'
+        )
+        return false
       }
-    }))
 
-    showSuccessModal({
-      title: 'Payout Disbursed',
-      message: `Audited delivery payout of ${formatNaira(payoutAmount)} has been cleared and disbursed to ${rider.rider_name}.`,
-      details: [
-        { label: 'Driver Name', value: rider.rider_name },
-        { label: 'Amount Disbursed', value: formatNaira(payoutAmount) },
-        { label: 'Outstanding Balance', value: '₦0.00' },
-        { label: 'Status', value: 'Audited & Disbursed' },
-      ],
-    })
-    showToast(`Paid ${formatNaira(payoutAmount)} to ${rider.rider_name}`, 'success')
+      const remoteFleetRaw = Array.isArray(data.fleet_riders) ? data.fleet_riders : null
+      let updatedFleetSnapshot: RiderPayout[] = []
+
+      setRiders(prev => {
+        const remoteById = new Map<number, any>(
+          (remoteFleetRaw || []).map((fr: any) => [Number(fr.rider_user_id), fr])
+        )
+        const next = prev.map(r => {
+          const rid = Number(r.rider_user_id)
+          const serverEntry = remoteById.get(rid)
+          if (rid === Number(riderId) || data.rider?.rider_user_id === rid) {
+            const target = data.rider || serverEntry || r
+            const serverPaid = Number(target.paid_total ?? (r.paid_total || 0) + payoutAmount)
+            const nextPaid = Math.max(Number(r.paid_total || 0), serverPaid)
+            return {
+              ...r,
+              paid_total: nextPaid,
+              pending_payout: 0,
+              net_balance: 0,
+            }
+          }
+          if (serverEntry) {
+            const nextPaid = Math.max(Number(r.paid_total || 0), Number(serverEntry.paid_total || 0))
+            return {
+              ...r,
+              paid_total: nextPaid,
+              pending_payout: Math.max(0, Number(r.lifetime_earnings || 0) - nextPaid),
+              net_balance: Math.max(0, Number(r.lifetime_earnings || 0) - nextPaid),
+            }
+          }
+          return r
+        })
+        updatedFleetSnapshot = next
+        writeLocalCache('smokey_live_cache_v4_riders', next)
+        writeLocalCache('smokey_app_setting_v4_fleet_riders', next)
+        try {
+          lastPersistedHash.set('fleet_riders', JSON.stringify(remoteFleetRaw || next))
+        } catch {}
+        return next
+      })
+
+      OrderSyncManager.broadcastRidersUpdate(remoteFleetRaw || updatedFleetSnapshot).catch(() => {})
+
+      showSuccessModal({
+        title: 'Payout Disbursed',
+        message: `Audited delivery payout of ${formatNaira(payoutAmount)} has been cleared and disbursed to ${rider.rider_name}.`,
+        details: [
+          { label: 'Driver Name', value: rider.rider_name },
+          { label: 'Amount Disbursed', value: formatNaira(payoutAmount) },
+          { label: 'Outstanding Balance', value: '₦0.00' },
+          { label: 'Status', value: 'Audited & Disbursed' },
+        ],
+      })
+      showToast(`Paid ${formatNaira(payoutAmount)} to ${rider.rider_name}`, 'success')
+      return true
+    } catch (err: any) {
+      showToast(err?.message || 'Unexpected error disbursing rider payout', 'error', 'Disbursement Failed')
+      return false
+    }
   }
 
   const markPickupCollected = async (orderId: number, collectedBy: string, handoverStaff: string, collectorPhone?: string): Promise<boolean> => {
@@ -9849,6 +10546,18 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const canonicalRef = targetPickup ? getCanonicalOrderRef(targetPickup) : `SHD-${orderId}`
     const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
 
+    // Server-first atomic RPC before mutating state/caches
+    const pickupResult = await OrderLifecycleService.markStorePickupCollected(
+      canonicalRef,
+      cleanCollector,
+      cleanStaff,
+      collectorPhone
+    )
+    if (!pickupResult.success) {
+      showToast(pickupResult.message || `Failed to persist store pickup collection for #${canonicalRef} to database`, 'error')
+      return false
+    }
+
     setStorePickups(prev => {
       const next = prev.map(p => (p.id === orderId || getCanonicalOrderRef(p) === canonicalRef) ? {
         ...p,
@@ -9872,15 +10581,6 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       handover_staff: cleanStaff,
       collector_phone: collectorPhone || targetPickup?.phone
     })
-    const pickupResult = await OrderLifecycleService.markStorePickupCollected(
-      canonicalRef,
-      cleanCollector,
-      cleanStaff,
-      collectorPhone
-    )
-    if (!pickupResult.success) {
-      showToast(`Warning: Failed to persist store pickup collection for #${canonicalRef} to database: ${pickupResult.message}`, 'error')
-    }
     broadcastOrderLifecycleUpdate({
       id: canonicalRef,
       order_ref: canonicalRef,
@@ -9905,40 +10605,75 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return next
     })
 
-    const cachedRaw = readLocalCache<any[]>('smokey_live_cache_v4_orders_raw')
-    if (Array.isArray(cachedRaw) && cachedRaw.length > 0) {
-      const patchedRaw = cachedRaw.map(r =>
+    if (latestRawOrdersRef.current.length > 0) {
+      latestRawOrdersRef.current = latestRawOrdersRef.current.map(r =>
         getCanonicalOrderRef(r) === canonicalRef
           ? { ...r, delivery_status: 'Delivered', status: 'delivered', delivered_at: nowTime }
           : r
       )
-      writeLocalCache('smokey_live_cache_v4_orders_raw', patchedRaw)
     }
 
     showToast(`Order handed over to ${collectedBy}${collectorPhone ? ` (${collectorPhone})` : ''}`, 'success')
     return true
   }
 
-  const verifyThirdPartyFee = (deliveryId: number, status: 'approved' | 'flagged', note?: string) => {
-    const delivery = logisticsDeliveries.find(d => d.id === deliveryId)
+  const verifyThirdPartyFee = async (
+    deliveryIdOrRef: number | string,
+    status: 'approved' | 'flagged',
+    note?: string
+  ): Promise<boolean> => {
+    const strRef = typeof deliveryIdOrRef === 'string' ? getCanonicalOrderRef(deliveryIdOrRef) : ''
+    const numId = typeof deliveryIdOrRef === 'number' ? deliveryIdOrRef : extractNumericOrderId(deliveryIdOrRef, 0)
+    const matchDel = (d: LogisticsDelivery) =>
+      d.id === deliveryIdOrRef ||
+      (strRef && getCanonicalOrderRef(d) === strRef) ||
+      (numId > 0 && extractNumericOrderId(d.order_ref, 0) === numId)
+
+    const delivery = thirdPartyDeliveries.find(matchDel) || logisticsDeliveries.find(matchDel)
+    const canonicalRef = delivery?.order_ref || strRef || (numId > 0 ? `SHD-${numId}` : '')
     const updatedNotes = note ? `${delivery?.notes ? `${delivery.notes} ` : ''}[Verification note: ${note}]` : delivery?.notes
-    setLogisticsDeliveries(prev => prev.map(d => d.id === deliveryId ? {
-      ...d,
-      fee_verify_status: status,
-      notes: updatedNotes
-    } : d))
-    if (delivery) {
-      updateOrderPipelineState(delivery.order_ref, {
+
+    if (canonicalRef) {
+      const res = await OrderLifecycleService.verifyThirdPartyFee(canonicalRef, status, note)
+      if (!res.success) {
+        showToast(res.message || `Failed to save audit status for #${canonicalRef} to database`, 'error')
+        return false
+      }
+    }
+
+    setThirdPartyDeliveries(prev => {
+      const next = prev.map(d => matchDel(d) ? {
+        ...d,
+        fee_verify_status: status,
+        notes: updatedNotes
+      } : d)
+      writeLocalCache('smokey_live_cache_v4_third_party_deliveries', next)
+      return next
+    })
+    setLogisticsDeliveries(prev => {
+      const next = prev.map(d => matchDel(d) ? {
+        ...d,
+        fee_verify_status: status,
+        notes: updatedNotes
+      } : d)
+      writeLocalCache('smokey_live_cache_v4_logistics_deliveries', next)
+      return next
+    })
+
+    if (canonicalRef) {
+      updateOrderPipelineState(canonicalRef, {
         fee_verify_status: status,
         notes: updatedNotes
       })
     }
+
     showToast(
       status === 'approved'
-        ? `Invoice approved: ${delivery?.order_ref || 'Delivery'} (${delivery?.assigned_rider || 'Courier'})`
-        : `Invoice flagged: Overcharge reported for ${delivery?.order_ref || 'Delivery'}`,
+        ? `Invoice approved: ${delivery?.order_ref || canonicalRef || 'Delivery'} (${delivery?.assigned_rider || 'Courier'})`
+        : `Invoice flagged: Overcharge reported for ${delivery?.order_ref || canonicalRef || 'Delivery'}`,
       status === 'approved' ? 'success' : 'error'
     )
+    return true
   }
 
   return (
@@ -9948,6 +10683,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setWebsiteOrders,
         refreshWebsiteOrders,
         isOrdersRefreshing,
+        hasHydratedOrders,
         liveSalesProducts,
         setLiveSalesProducts,
         refreshLiveSalesProducts,
@@ -10025,6 +10761,9 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updateTaskStatus,
         createKitchenTask,
         logisticsDeliveries,
+        thirdPartyDeliveries,
+        isThirdPartyLoading,
+        refreshThirdPartyDeliveries,
         scheduledOrders,
         riders,
         riderTasks,
@@ -10066,6 +10805,8 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         createCustomScope,
         updateCustomScope,
         deleteCustomScope,
+        roleBaselines,
+        updateRoleBaseline,
         toasts,
         showToast,
         dismissToast,

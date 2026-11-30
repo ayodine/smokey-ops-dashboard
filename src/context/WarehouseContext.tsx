@@ -122,18 +122,25 @@ export const WarehouseProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Ensure current selection is always valid among facilities
   useEffect(() => {
     localStorage.setItem('ops_facilities', JSON.stringify(facilities))
-    fetch('/api/app-settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: 'facilities', value: facilities }),
-    }).catch(() => {})
+    const isLocalDev = typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    if (isLocalDev) {
+      fetch('/api/app-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'facilities', value: facilities }),
+      }).catch(() => {})
+    }
     if (!facilities.some(f => f.id === selectedWarehouse.id)) {
       setSelectedWarehouseState(facilities[0] || INITIAL_FACILITY)
     }
   }, [facilities, selectedWarehouse.id])
 
-  // Hydrate facilities from backend /api/facilities on mount
+  // Hydrate facilities from backend /api/facilities on mount (local dev middleware only)
   useEffect(() => {
+    const isLocalDev = typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    if (!isLocalDev) return
     fetch('/api/facilities')
       .then(res => res.ok ? res.json() : null)
       .then(json => {

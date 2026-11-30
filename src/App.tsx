@@ -24,14 +24,18 @@ import { DeliveryTeamPage } from '@/features/logistics/DeliveryTeamPage'
 import { StorePickupPage } from '@/features/logistics/StorePickupPage'
 import { ThirdPartyLogisticsPage } from '@/features/logistics/ThirdPartyLogisticsPage'
 import { RiderDashboardPage } from '@/features/logistics/RiderDashboardPage'
+import { DeliveryZonesPage } from '@/features/logistics/DeliveryZonesPage'
 
 // Overview Domain
 import { AccountHomePage } from '@/features/overview/AccountHomePage'
 
-// Sales Domain
+// Sales & Promo Domains
 import { WebsiteOrdersPage } from '@/features/sales/WebsiteOrdersPage'
 import { AbandonedCartsPage } from '@/features/sales/AbandonedCartsPage'
 import { PaymentsPage } from '@/features/sales/PaymentsPage'
+import { HomepageBannersPage } from '@/features/sales/HomepageBannersPage'
+import { DiscountPromoCodesPage } from '@/features/promo/DiscountPromoCodesPage'
+import { OfferPromoPage } from '@/features/promo/OfferPromoPage'
 
 // Admin Domain
 import { ManageAccountsPage } from '@/features/admin/ManageAccountsPage'
@@ -66,6 +70,13 @@ export function App() {
                 <Route path="sales/website-orders" element={<Navigate to="/sales/orders" replace />} />
                 <Route path="sales/abandoned-carts" element={<AbandonedCartsPage />} />
                 <Route path="sales/payments" element={<PaymentsPage />} />
+                <Route path="sales/banners" element={<Navigate to="/promo/banners" replace />} />
+
+                {/* 0b. PROMO & BANNER DOMAIN */}
+                <Route path="promo" element={<Navigate to="/promo/codes" replace />} />
+                <Route path="promo/codes" element={<DiscountPromoCodesPage />} />
+                <Route path="promo/banners" element={<HomepageBannersPage />} />
+                <Route path="promo/offers" element={<OfferPromoPage />} />
 
                 {/* 1. INVENTORY DOMAIN */}
                 <Route path="inventory" element={<Navigate to="/inventory/raw" replace />} />
@@ -85,6 +96,7 @@ export function App() {
                 <Route path="logistics" element={<Navigate to="/logistics/board" replace />} />
                 <Route path="logistics/board" element={<LogisticsBoardPage />} />
                 <Route path="logistics/schedule" element={<DeliverySchedulePage />} />
+                <Route path="logistics/zones" element={<DeliveryZonesPage />} />
                 <Route path="logistics/riders" element={<DeliveryTeamPage />} />
                 <Route path="logistics/rider-portal" element={<RiderDashboardPage />} />
                 <Route path="rider" element={<Navigate to="/logistics/rider-portal" replace />} />

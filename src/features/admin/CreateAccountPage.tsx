@@ -64,7 +64,7 @@ const ProfileFieldRow: React.FC<ProfileFieldRowProps> = ({
 
 export const CreateAccountPage: React.FC = () => {
   const navigate = useNavigate()
-  const { currentAccount, createAccount, showToast, availableAccounts, customScopes, hasPermission } = useSmokeyOps()
+  const { currentAccount, createAccount, showToast, availableAccounts, customScopes, roleBaselines, hasPermission } = useSmokeyOps()
   const { facilities, selectedWarehouse } = useWarehouse()
 
   // Account Type Switcher: Team Account (streamlined, no personal KYC) vs Staff Account (Full KYC)
@@ -74,7 +74,7 @@ export const CreateAccountPage: React.FC = () => {
   const roleScopeOptions = useMemo(() => {
     const defaultRoles = SYSTEM_ROLE_CONFIGS.map(r => ({
       value: r.id,
-      label: `${r.label} (${(ROLE_DEFAULT_PERMISSIONS[r.id] || []).length} baseline policies)`,
+      label: `${r.label} (${(roleBaselines?.[r.id] || ROLE_DEFAULT_PERMISSIONS[r.id] || []).length} baseline policies)`,
       group: 'Standard Operational Scopes'
     }))
 
@@ -88,7 +88,7 @@ export const CreateAccountPage: React.FC = () => {
       ...defaultRoles,
       ...customOptions
     ]
-  }, [customScopes])
+  }, [customScopes, roleBaselines])
 
   // Scope selection state for Staff Account tab
   const [staffScopeSelection, setStaffScopeSelection] = useState<string>('kitchen')
@@ -275,7 +275,7 @@ export const CreateAccountPage: React.FC = () => {
     const matchedStandard = SYSTEM_ROLE_CONFIGS.find(r => r.id === teamScopeSelection)
     const effectiveRole: UserRole = matchedCustom ? matchedCustom.baseRole : (matchedStandard ? (matchedStandard.id as UserRole) : 'kitchen')
     const effectiveRoleLabel = matchedCustom ? matchedCustom.label : (matchedStandard?.label || roleLabels[effectiveRole])
-    const effectivePermissions = matchedCustom ? matchedCustom.permissions : (ROLE_DEFAULT_PERMISSIONS[effectiveRole] || [])
+    const effectivePermissions = matchedCustom ? matchedCustom.permissions : (roleBaselines?.[effectiveRole] || ROLE_DEFAULT_PERMISSIONS[effectiveRole] || [])
     const teamStaffId = `TEAM-${cleanUsername.slice(0, 4).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`
 
     const newTeamAccount: AppUserAccount = {
@@ -330,7 +330,7 @@ export const CreateAccountPage: React.FC = () => {
     const matchedStandard = SYSTEM_ROLE_CONFIGS.find(r => r.id === staffScopeSelection)
     const effectiveRole: UserRole = matchedCustom ? matchedCustom.baseRole : role
     const effectiveRoleLabel = matchedCustom ? matchedCustom.label : (matchedStandard?.label || roleLabels[effectiveRole])
-    const effectivePermissions = matchedCustom ? matchedCustom.permissions : (ROLE_DEFAULT_PERMISSIONS[effectiveRole] || [])
+    const effectivePermissions = matchedCustom ? matchedCustom.permissions : (roleBaselines?.[effectiveRole] || ROLE_DEFAULT_PERMISSIONS[effectiveRole] || [])
 
     const newAccountData: AppUserAccount = {
       email: email.trim().toLowerCase(),
@@ -392,7 +392,7 @@ export const CreateAccountPage: React.FC = () => {
     setTimeout(() => setCopied(false), 2500)
   }
 
-  if (currentAccount.role !== 'admin' && !hasPermission('perm_users')) {
+  if (!hasPermission('perm_users')) {
     return (
       <div className="max-w-xl mx-auto mt-12 p-8 rounded-2xl border border-kumo-line bg-kumo-base text-center space-y-4 shadow-xs font-sans">
         <div className="w-11 h-11 rounded-xl bg-red-50 dark:bg-red-950/30 text-[#c0201f] flex items-center justify-center mx-auto border border-red-200 dark:border-red-900">

@@ -134,7 +134,7 @@ export const Toggle = React.forwardRef<HTMLButtonElement, ToggleProps>(
     return (
       <div
         className={cn(
-          'inline-flex items-center justify-between gap-3 select-none',
+          'flex w-full items-center justify-between gap-3 select-none',
           disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
           className
         )}

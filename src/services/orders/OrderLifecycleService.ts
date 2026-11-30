@@ -115,6 +115,75 @@ export class OrderLifecycleService {
   }
 
   /**
+   * 2b. Verify Customer 4-Digit Delivery PIN & Complete Delivery
+   */
+  static async verifyAndCompleteDelivery(
+    orderIdOrRef: string | number,
+    pin: string,
+    verifiedBy?: string,
+    overrideReason?: string
+  ): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    const cleanPin = String(pin || '').replace(/\D/g, '').trim()
+    const cleanOverride = String(overrideReason || '').trim()
+    if (!cleanOverride && cleanPin.length !== 4) {
+      return {
+        success: false,
+        error: 'invalid_pin',
+        message: 'Enter the customer\'s 4-digit delivery PIN before confirming handover.',
+      }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('verify_and_complete_delivery', {
+        p_order_ref: canonicalRef,
+        p_pin: cleanPin || null,
+        p_verified_by: verifiedBy || null,
+        p_override_reason: cleanOverride || null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Could not verify customer delivery PIN',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'invalid_pin',
+          message: res?.message || 'Invalid customer delivery PIN',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return {
+        success: true,
+        order: confirmedOrder,
+        already_delivered: Boolean(res.already_delivered),
+      }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error verifying delivery PIN',
+      }
+    }
+  }
+
+  /**
    * 3. Accept Order Delivery (Rider)
    * Rider acknowledges delivery assignment and transitions to In Transit.
    */
@@ -309,6 +378,228 @@ export class OrderLifecycleService {
     } catch (err: any) {
       console.error(`[OrderLifecycleService] Exception in markStorePickupCollected:`, err)
       return this.fallbackStorePickupCollected(canonicalRef, collectedBy, handoverStaff, collectorPhone)
+    }
+  }
+
+  /**
+   * 7. Assign In-House Rider or Third-Party Courier
+   */
+  static async assignOrderRider(
+    orderIdOrRef: string | number,
+    params: {
+      riderType: 'internal' | 'third_party'
+      riderName: string
+      riderId?: number | null
+      bookedFee?: number | null
+      feeEvidencePath?: string | null
+    }
+  ): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('assign_order_rider', {
+        p_order_ref: canonicalRef,
+        p_rider_type: params.riderType,
+        p_rider_name: params.riderName,
+        p_rider_id: params.riderId ?? null,
+        p_booked_fee: params.bookedFee ?? null,
+        p_fee_evidence_path: params.feeEvidencePath ?? null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to assign rider in database',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to assign rider in database',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error assigning rider',
+      }
+    }
+  }
+
+  /**
+   * 8. Unassign Rider / Courier
+   */
+  static async unassignOrderRider(orderIdOrRef: string | number): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('unassign_order_rider', {
+        p_order_ref: canonicalRef,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to unassign rider in database',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to unassign rider in database',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error unassigning rider',
+      }
+    }
+  }
+
+  /**
+   * 9. Verify Third-Party Courier Fee Audit
+   */
+  static async verifyThirdPartyFee(
+    orderIdOrRef: string | number,
+    status: 'approved' | 'flagged' | 'pending',
+    note?: string
+  ): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('verify_third_party_fee', {
+        p_order_ref: canonicalRef,
+        p_status: status,
+        p_note: note || '',
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to save fee verification in database',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to save fee verification in database',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error verifying third-party fee',
+      }
+    }
+  }
+
+  /**
+   * 10. Update Whitelisted Ops Packaging / Dispatch Queue Statuses
+   */
+  static async updateOrderOpsStatus(
+    orderIdOrRef: string | number,
+    params: {
+      packagingStatus?: 'ready_for_fulfillment' | 'in_packaging' | 'packaged' | null
+      deliveryStatus?: 'In Packaging Queue' | 'Ready for Dispatch' | 'Rescheduled' | 'Scheduled' | null
+      scheduledDeliveryDate?: string | null
+      deliveryRescheduledBy?: string | null
+      notes?: string | null
+    }
+  ): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('update_order_ops_status', {
+        p_order_ref: canonicalRef,
+        p_packaging_status: params.packagingStatus ?? null,
+        p_delivery_status: params.deliveryStatus ?? null,
+        p_scheduled_delivery_date: params.scheduledDeliveryDate ?? null,
+        p_delivery_rescheduled_by: params.deliveryRescheduledBy ?? null,
+        p_notes: params.notes ?? null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to update ops status in database',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to update ops status in database',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error updating ops status',
+      }
     }
   }
 

@@ -457,7 +457,25 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
     let currentStage: PipelineStage = 'p1_ingestion'
     let history: PipelineStage[] = ['p1_ingestion']
 
-    if (matchedPickup) {
+    const isOrderTerminalDelivered =
+      status === 'delivered' || status === 'picked_up' || status === 'completed'
+
+    if (isOrderTerminalDelivered) {
+      // Authoritative order status always takes precedence over stale queue/ledger entries
+      currentStage = isPayoutCleared ? 'p3_settled_closed' : 'p3_delivered'
+      history = [
+        'p1_ingestion',
+        'p1_inventory_deduct',
+        'p2_in_packaging',
+        'p2_materials_picked',
+        'p2_dispatched',
+        'p3_delivery_assigned',
+        'p3_in_transit',
+        'p3_doorstep_handover',
+        'p3_delivered',
+        ...(isPayoutCleared ? (['p3_settled_closed'] as PipelineStage[]) : [])
+      ]
+    } else if (matchedPickup) {
       const pStatus = String(matchedPickup.order_status || (matchedPickup as any).status || '').toLowerCase()
       if (pStatus === 'collected' || pStatus === 'picked_up' || pStatus === 'completed' || pStatus === 'delivered') {
         currentStage = 'p3_settled_closed'
@@ -607,13 +625,13 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
     } else if (status === 'in_packaging') {
       currentStage = 'p2_materials_picked'
       history = ['p1_ingestion', 'p1_inventory_deduct', 'p2_in_packaging', 'p2_materials_picked']
-    } else if (status === 'packaging' || status === 'awaiting_packaging') {
+    } else if (status === 'packaging' || status === 'awaiting_packaging' || status === 'processing' || status === 'confirmed' || status === 'paid') {
       currentStage = 'p2_in_packaging'
       history = ['p1_ingestion', 'p1_inventory_deduct', 'p2_in_packaging']
     } else if (status === 'cooking' || status === 'smoking' || status === 'in_production') {
       currentStage = 'p1_production_batch'
       history = ['p1_ingestion', 'p1_inventory_deduct', 'p1_production_batch']
-    } else if (status === 'scheduled') {
+    } else if (status === 'scheduled' || status === 'preorder') {
       currentStage = 'p1_inventory_deduct'
       history = ['p1_ingestion', 'p1_inventory_deduct']
     } else {
@@ -1707,13 +1725,13 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
         {isCanvasExpanded && (
           <>
             {/* ACTIVE ORDER SEARCH & FIGMA STATUS LEGEND */}
-            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 pb-4 mb-4 border-b border-[#e4e4e7] dark:border-zinc-800">
-              {/* Left: Design System Search Field with Responsive Fixed Width & Autocomplete Dropdown */}
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 pb-4 mb-5 border-b border-[#e4e4e7] dark:border-zinc-800">
+              {/* Left: Design System Search Field + Clean Recent Orders Dropdown Trigger */}
               <div
                 ref={searchContainerRef}
-                className="relative w-full sm:w-[260px] md:w-[280px] xl:w-[320px] shrink-0 font-sans"
+                className="relative flex items-center gap-2 w-full sm:w-auto font-sans"
               >
-            <div className="relative w-full">
+            <div className="relative w-full sm:w-[260px] md:w-[290px] xl:w-[320px] shrink-0">
               {/* Search Icon */}
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-kumo-subtle pointer-events-none z-20" />
 
@@ -1762,6 +1780,23 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
               )}
             </div>
 
+            {orders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSearchOpen((prev) => !prev)
+                  searchInputRef.current?.focus()
+                }}
+                className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer shrink-0 whitespace-nowrap shadow-2xs"
+              >
+                <span>Recent Orders</span>
+                <span className="px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 text-[10.5px] font-semibold text-zinc-600 dark:text-zinc-300">
+                  {Math.min(orders.length, 6)}
+                </span>
+                <ChevronDown className={cn('w-3.5 h-3.5 text-zinc-400 transition-transform', isSearchOpen && 'rotate-180')} />
+              </button>
+            )}
+
             {/* Clean Dropdown (Matching Reference Image Style: Simple, Neat, No Badges) */}
             {isSearchOpen && (
               <>
@@ -1770,7 +1805,7 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
                   onClick={() => setIsSearchOpen(false)}
                 />
                 <div
-                  className="absolute left-0 right-0 top-full mt-2 bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 rounded-2xl shadow-[0_12px_36px_rgba(0,0,0,0.14)] z-50 animate-in fade-in zoom-in-95 font-sans overflow-visible text-xs"
+                  className="absolute left-0 top-full mt-2 w-full sm:w-[360px] bg-white dark:bg-zinc-900 border border-zinc-200/90 dark:border-zinc-800 rounded-2xl shadow-[0_12px_36px_rgba(0,0,0,0.14)] z-50 animate-in fade-in zoom-in-95 font-sans overflow-visible text-xs"
                   role="listbox"
                 >
                   {/* Pointer Arrow Notch */}
@@ -1778,6 +1813,11 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
 
                   {/* Orders List */}
                   <div className="relative z-20 p-2 space-y-1 max-h-64 overflow-y-auto bg-white dark:bg-zinc-900 rounded-2xl">
+                    {!orderSearchInput.trim() && searchResults.length > 0 && (
+                      <div className="px-3 pt-1 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                        Recent &amp; Active Orders
+                      </div>
+                    )}
                     {searchResults.length === 0 ? (
                       <div className="px-3 py-6 text-center text-xs text-zinc-400 dark:text-zinc-500 font-sans">
                         No orders found
@@ -1853,103 +1893,76 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
           </div>
         </div>
 
-        {/* QUICK-SELECT ACTIVE ORDERS BAR WHEN NO SINGLE ORDER IS SELECTED */}
-        {!activeOrder && orders.length > 0 && (
-          <div className="mb-5 flex flex-wrap items-center gap-2 text-xs font-sans">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400 mr-1">
-              Recent / Active Orders:
-            </span>
-            {orders.slice(0, 6).map((ord) => {
-              const isCompleted =
-                ord.currentStage === 'p3_delivered' || ord.currentStage === 'p3_settled_closed'
-              return (
-                <button
-                  key={ord.id}
-                  type="button"
-                  onClick={() => handleSelectOrder(ord)}
-                  className={cn(
-                    'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors cursor-pointer',
-                    isCompleted
-                      ? 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-800/50 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                      : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-950/50'
-                  )}
-                >
-                  <span className="font-mono font-semibold">{ord.id}</span>
-                  <span className="text-zinc-400">•</span>
-                  <span className="truncate max-w-[120px]">{ord.customerName}</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
-
-        {/* ACTIVE ORDER & ITEM FLOW SUMMARY BANNER (VISIBLE ONLY WHEN AN ORDER HAS BEEN SEARCHED / SELECTED) */}
+        {/* ACTIVE ORDER SUMMARY CARD (CLEAN KUMO 2-PART DESIGN) */}
         {activeOrder && (
-          <div className="mb-6 p-4 rounded-xl border border-kumo-line bg-kumo-canvas/40 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs font-sans">
-            <div className="space-y-2 min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-xs text-kumo-strong px-2 py-0.5 rounded-md bg-kumo-base border border-kumo-line">
+          <div className="mb-6 rounded-xl border border-kumo-line bg-kumo-base overflow-hidden divide-y divide-kumo-line shadow-2xs font-sans">
+            {/* Top Bar: Identity, Subtle Context, Status Pill & Clear */}
+            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+                <span className="font-mono text-xs font-semibold text-kumo-strong">
                   {activeOrder.id}
                 </span>
-                <span className="font-semibold text-[13px] text-kumo-strong">
+                <span className="text-kumo-line">·</span>
+                <span className="text-[13.5px] font-semibold text-kumo-strong truncate">
                   {activeOrder.customerName}
                 </span>
-                <span className="text-kumo-subtle">•</span>
-                <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-kumo-tint text-kumo-subtle border border-kumo-line">
+                <span className="text-xs text-kumo-subtle hidden sm:inline">
                   {activeOrder.channel}
+                  {activeOrder.fulfillmentMode ? ` · ${activeOrder.fulfillmentMode}` : ''}
                 </span>
-                {activeOrder.fulfillmentMode && (
-                  <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700">
-                    {activeOrder.fulfillmentMode}
-                  </span>
-                )}
-                {pipelineMetrics.isFulfilled ? (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    Fulfilled & Settled
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                    <Zap className="w-3 h-3 text-amber-600 dark:text-amber-400" />
-                    In Progress • {getStageLabel(activeOrder.currentStage)}
-                  </span>
-                )}
               </div>
 
-              {/* Individual Product Flow Badges */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                <span className="text-[11px] text-kumo-subtle font-medium mr-1 shrink-0">
-                  Products Flowing:
-                </span>
-                {orderItems.map((item, idx) => (
-                  <span
-                    key={idx}
-                    className={cn(
-                      "inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border border-kumo-line",
-                      pipelineMetrics.isFulfilled
-                        ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200/80 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300"
-                        : "bg-kumo-base text-kumo-strong"
-                    )}
-                  >
-                    <Package className="w-3 h-3 opacity-60 shrink-0" />
-                    <span>{item.quantity}x {item.name}</span>
-                    {pipelineMetrics.isFulfilled && (
-                      <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 ml-0.5">
-                        <Check className="w-2.5 h-2.5 stroke-[2.5]" /> Done
-                      </span>
-                    )}
-                  </span>
-                ))}
+              <div className="flex items-center gap-2 shrink-0">
+                <StatusPill
+                  state={pipelineMetrics.isFulfilled ? 'completed' : 'in-progress'}
+                  label={
+                    pipelineMetrics.isFulfilled
+                      ? 'Fulfilled & Settled'
+                      : getStageLabel(activeOrder.currentStage)
+                  }
+                  size="sm"
+                />
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  title="Clear selected order"
+                  aria-label="Clear selected order"
+                  className="p-1 rounded-md text-kumo-subtle hover:text-kumo-strong hover:bg-kumo-tint transition-colors cursor-pointer bg-transparent border-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 
-            <div className="text-right shrink-0 flex md:flex-col items-center md:items-end justify-between md:justify-center border-t md:border-t-0 pt-2.5 md:pt-0 border-kumo-line pl-0 md:pl-4">
-              <div className="font-semibold text-sm text-kumo-strong">
-                {formatNaira(activeOrder.totalAmount)}
+            {/* Bottom Strip: Clean 3-Column Key-Value Metadata */}
+            <div className="px-4 py-2.5 bg-kumo-canvas/40 grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="min-w-0">
+                <span className="block text-[10.5px] font-medium uppercase tracking-wider text-kumo-subtle">
+                  Items
+                </span>
+                <span className="block text-kumo-strong font-medium truncate mt-0.5">
+                  {orderItems.length > 0
+                    ? orderItems.map((it) => `${it.quantity}x ${it.name}`).join(', ')
+                    : activeOrder.dishName}
+                </span>
               </div>
-              <div className="text-[11px] text-kumo-subtle flex items-center gap-1 mt-0.5">
-                <Bike className="w-3 h-3" />
-                <span>{activeOrder.riderName || 'In-House Rider'}</span>
+
+              <div className="min-w-0">
+                <span className="block text-[10.5px] font-medium uppercase tracking-wider text-kumo-subtle">
+                  {activeOrder.riderType === 'store_pickup' ? 'Fulfillment' : 'Assigned Rider'}
+                </span>
+                <span className="block text-kumo-strong font-medium truncate mt-0.5">
+                  {activeOrder.riderName || 'Unassigned'}
+                </span>
+              </div>
+
+              <div className="sm:text-right">
+                <span className="block text-[10.5px] font-medium uppercase tracking-wider text-kumo-subtle">
+                  Order Total
+                </span>
+                <span className="block text-kumo-strong font-semibold mt-0.5">
+                  {formatNaira(activeOrder.totalAmount)}
+                </span>
               </div>
             </div>
           </div>
@@ -2038,7 +2051,14 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
                       <path
                         d={svgPaths.path1C}
                         fill="none"
-                        stroke={pipelineMetrics.isFulfilled || activeOrder?.history.includes('p1_production_batch') ? '#dc2626' : '#9ca3af'}
+                        stroke={
+                          pipelineMetrics.isFulfilled ||
+                          pipelineMetrics.cooking.doneCount === pipelineMetrics.cooking.totalCount ||
+                          activeOrder?.history.includes('p1_production_batch') ||
+                          activeOrder?.history.includes('p2_in_packaging')
+                            ? '#dc2626'
+                            : '#9ca3af'
+                        }
                         strokeWidth={1.75}
                         strokeLinecap="round"
                         strokeLinejoin="round"
@@ -2089,6 +2109,7 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
                         fill="none"
                         stroke={
                           pipelineMetrics.isFulfilled ||
+                          activeOrder?.history.includes('p2_dispatched') ||
                           activeOrder?.history.includes('p3_delivery_assigned') ||
                           activeOrder?.history.includes('p3_in_transit') ||
                           activeOrder?.history.includes('p3_delivered') ||
@@ -2101,6 +2122,7 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
                         strokeLinejoin="round"
                         markerEnd={
                           pipelineMetrics.isFulfilled ||
+                          activeOrder?.history.includes('p2_dispatched') ||
                           activeOrder?.history.includes('p3_delivery_assigned') ||
                           activeOrder?.history.includes('p3_in_transit') ||
                           activeOrder?.history.includes('p3_delivered') ||
@@ -2263,27 +2285,39 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
 
                       {expandedNodes.node1C && (
                         <div className="mt-1 divide-y divide-[#e5e7eb] dark:divide-zinc-800 text-xs">
-                          <WorkflowTaskRow
-                            title="Create Production Batch"
-                            status={pipelineMetrics.cooking.schedule}
-                            isAutomatic={false}
-                            actionUrl={dynamicWorkflowLinks.productionBatches}
-                            actionTitle="Create Batch in Production Batches"
-                          />
-                          <WorkflowTaskRow
-                            title="Start Smoking Batch"
-                            status={pipelineMetrics.cooking.cooking}
-                            isAutomatic={false}
-                            actionUrl={dynamicWorkflowLinks.productionBatches}
-                            actionTitle="Start Smoking in Production Batches"
-                          />
-                          <WorkflowTaskRow
-                            title="Complete Batch & Add to Stock"
-                            status={pipelineMetrics.cooking.output}
-                            isAutomatic={false}
-                            actionUrl={dynamicWorkflowLinks.productionBatches}
-                            actionTitle="Complete Batch in Production Batches"
-                          />
+                          {activeOrder?.hasStock && activeOrder.currentStage !== 'p1_production_batch' ? (
+                            <WorkflowTaskRow
+                              title="Ready in Stock (No Batch Needed)"
+                              status="Done"
+                              isAutomatic={true}
+                              actionUrl={dynamicWorkflowLinks.productionBatches}
+                              actionTitle="View Production Batches"
+                            />
+                          ) : (
+                            <>
+                              <WorkflowTaskRow
+                                title="Create Production Batch"
+                                status={pipelineMetrics.cooking.schedule}
+                                isAutomatic={false}
+                                actionUrl={dynamicWorkflowLinks.productionBatches}
+                                actionTitle="Create Batch in Production Batches"
+                              />
+                              <WorkflowTaskRow
+                                title="Start Smoking Batch"
+                                status={pipelineMetrics.cooking.cooking}
+                                isAutomatic={false}
+                                actionUrl={dynamicWorkflowLinks.productionBatches}
+                                actionTitle="Start Smoking in Production Batches"
+                              />
+                              <WorkflowTaskRow
+                                title="Complete Batch & Add to Stock"
+                                status={pipelineMetrics.cooking.output}
+                                isAutomatic={false}
+                                actionUrl={dynamicWorkflowLinks.productionBatches}
+                                actionTitle="Complete Batch in Production Batches"
+                              />
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2394,34 +2428,70 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
 
                       {expandedNodes.pillar3 && (
                         <div className="mt-1 divide-y divide-[#e5e7eb] dark:divide-zinc-800 text-xs">
-                          <WorkflowTaskRow
-                            title="Assign Rider or External Courier"
-                            status={pipelineMetrics.delivery.driver}
-                            isAutomatic={false}
-                            actionUrl={dynamicWorkflowLinks.logisticsDispatch}
-                            actionTitle="Assign Rider or Courier on Logistics Board"
-                          />
-                          <WorkflowTaskRow
-                            title="Confirm Rider Pickup (In Transit)"
-                            status={pipelineMetrics.delivery.pickup}
-                            isAutomatic={false}
-                            actionUrl={dynamicWorkflowLinks.logisticsDispatch}
-                            actionTitle="Confirm Pickup on Logistics Board"
-                          />
-                          <WorkflowTaskRow
-                            title="Mark Delivered or Store Handover"
-                            status={pipelineMetrics.delivery.delivered}
-                            isAutomatic={false}
-                            actionUrl={dynamicWorkflowLinks.logisticsDispatch}
-                            actionTitle="Mark Delivered or Store Handover"
-                          />
-                          <WorkflowTaskRow
-                            title="Clear Rider Payout or Courier Fee"
-                            status={pipelineMetrics.delivery.payout}
-                            isAutomatic={false}
-                            actionUrl={dynamicWorkflowLinks.payoutSettlement}
-                            actionTitle="Clear Rider Payout or Verify 3PL Fee"
-                          />
+                          {activeOrder?.riderType === 'store_pickup' ? (
+                            <>
+                              <WorkflowTaskRow
+                                title="Ready at Store Pickup Counter"
+                                status={pipelineMetrics.delivery.driver}
+                                isAutomatic={true}
+                                actionUrl="/logistics/pickup"
+                                actionTitle="View Store Pickup Counter"
+                              />
+                              <WorkflowTaskRow
+                                title="Verify Collector & Handover"
+                                status={pipelineMetrics.delivery.delivered}
+                                isAutomatic={false}
+                                actionUrl="/logistics/pickup"
+                                actionTitle="Complete Store Pickup Handover"
+                              />
+                              <WorkflowTaskRow
+                                title="Order Collected & Closed"
+                                status={pipelineMetrics.delivery.payout}
+                                isAutomatic={true}
+                                actionUrl="/logistics/pickup"
+                                actionTitle="View Completed Pickups"
+                              />
+                            </>
+                          ) : (
+                            <>
+                              <WorkflowTaskRow
+                                title={
+                                  activeOrder?.riderType === 'third_party'
+                                    ? 'Book 3PL External Courier'
+                                    : 'Assign Rider or External Courier'
+                                }
+                                status={pipelineMetrics.delivery.driver}
+                                isAutomatic={false}
+                                actionUrl={dynamicWorkflowLinks.logisticsDispatch}
+                                actionTitle="Assign Rider or Courier on Logistics Board"
+                              />
+                              <WorkflowTaskRow
+                                title="Confirm Rider Pickup (In Transit)"
+                                status={pipelineMetrics.delivery.pickup}
+                                isAutomatic={false}
+                                actionUrl={dynamicWorkflowLinks.logisticsDispatch}
+                                actionTitle="Confirm Pickup on Logistics Board"
+                              />
+                              <WorkflowTaskRow
+                                title="Mark Delivered to Customer"
+                                status={pipelineMetrics.delivery.delivered}
+                                isAutomatic={false}
+                                actionUrl={dynamicWorkflowLinks.logisticsDispatch}
+                                actionTitle="Mark Delivered on Logistics Board"
+                              />
+                              <WorkflowTaskRow
+                                title={
+                                  activeOrder?.riderType === 'third_party'
+                                    ? 'Verify & Clear 3PL Courier Fee'
+                                    : 'Clear Rider Payout'
+                                }
+                                status={pipelineMetrics.delivery.payout}
+                                isAutomatic={false}
+                                actionUrl={dynamicWorkflowLinks.payoutSettlement}
+                                actionTitle="Clear Rider Payout or Verify 3PL Fee"
+                              />
+                            </>
+                          )}
                         </div>
                       )}
                     </div>

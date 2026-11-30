@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react'
-import { useSmokeyOps } from '@/context/SmokeyOpsContext'
+import { useSmokeyOps, isRenderableEvidenceUrl } from '@/context/SmokeyOpsContext'
 import { ThirdPartyWeeklySummary, LogisticsDelivery } from '@/lib/smokeyData'
+import { getCanonicalOrderRef } from '@/lib/orderCanonical'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
 import { StatusBadge } from '@/components/ui/Badge'
@@ -31,7 +32,13 @@ import {
 } from 'lucide-react'
 
 export const ThirdPartyLogisticsPage: React.FC = () => {
-  const { logisticsDeliveries, verifyThirdPartyFee, hasPermission } = useSmokeyOps()
+  const {
+    thirdPartyDeliveries,
+    refreshThirdPartyDeliveries,
+    logisticsDeliveries,
+    verifyThirdPartyFee,
+    hasPermission,
+  } = useSmokeyOps()
   const [activeTab, setActiveTab] = useState<'verification' | 'variance'>('verification')
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'flagged'>('all')
   const [isEvidenceModalOpen, setIsEvidenceModalOpen] = useState(false)
@@ -48,6 +55,10 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
   }, [isEvidenceModalOpen])
 
   useEffect(() => {
+    refreshThirdPartyDeliveries()
+  }, [refreshThirdPartyDeliveries])
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isLightboxOpen) {
         setIsLightboxOpen(false)
@@ -60,11 +71,43 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isLightboxOpen])
 
-  // 3rd party deliveries derived strictly from logistics deliveries
-  const tpDeliveries = useMemo(
-    () => logisticsDeliveries.filter(d => d.rider_type === 'third_party'),
-    [logisticsDeliveries]
-  )
+  // Merge dedicated full-history 3PL list with any newly dispatched live 3PL orders
+  const tpDeliveries = useMemo(() => {
+    const map = new Map<string, LogisticsDelivery>()
+    for (const d of logisticsDeliveries) {
+      if (d.rider_type === 'third_party') {
+        const ref = getCanonicalOrderRef(d) || d.order_ref
+        map.set(ref, d)
+      }
+    }
+    for (const d of thirdPartyDeliveries) {
+      const ref = getCanonicalOrderRef(d) || d.order_ref
+      const existing = map.get(ref)
+      if (!existing) {
+        map.set(ref, d)
+      } else {
+        map.set(ref, {
+          ...existing,
+          ...d,
+          fee_evidence_path:
+            (isRenderableEvidenceUrl(d.fee_evidence_path) ? d.fee_evidence_path : null) ||
+            (isRenderableEvidenceUrl(existing.fee_evidence_path) ? existing.fee_evidence_path : null) ||
+            null,
+          fee_verify_status:
+            d.fee_verify_status === 'approved' || d.fee_verify_status === 'flagged'
+              ? d.fee_verify_status
+              : existing.fee_verify_status === 'approved' || existing.fee_verify_status === 'flagged'
+                ? existing.fee_verify_status
+                : d.fee_verify_status || existing.fee_verify_status,
+        })
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      const dateDiff = String(b.dispatch_date || '').localeCompare(String(a.dispatch_date || ''))
+      if (dateDiff !== 0) return dateDiff
+      return Number(b.order_id || b.id || 0) - Number(a.order_id || a.id || 0)
+    })
+  }, [thirdPartyDeliveries, logisticsDeliveries])
 
   // Filtered deliveries based on audit status sub-tabs
   const filteredDeliveries = useMemo(() => {
@@ -141,10 +184,12 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
     setIsEvidenceModalOpen(true)
   }
 
-  const handleActionVerify = (status: 'approved' | 'flagged') => {
+  const handleActionVerify = async (status: 'approved' | 'flagged') => {
     if (!selectedDelivery) return
-    verifyThirdPartyFee(selectedDelivery.id, status, verificationNote)
-    setIsEvidenceModalOpen(false)
+    const ok = await verifyThirdPartyFee(selectedDelivery.order_ref || selectedDelivery.id, status, verificationNote)
+    if (ok) {
+      setIsEvidenceModalOpen(false)
+    }
   }
 
   // Columns for Weekly Fee Variance
@@ -286,11 +331,11 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
       key: 'evidence',
       header: 'Waybill Slip',
       accessor: (d) => {
-        if (d.fee_evidence_path) {
+        if (isRenderableEvidenceUrl(d.fee_evidence_path)) {
           return (
             <div className="flex items-center gap-1.5">
               <div className="w-8 h-8 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 overflow-hidden shrink-0 flex items-center justify-center">
-                <img src={d.fee_evidence_path} alt="Waybill" className="w-full h-full object-cover" />
+                <img src={d.fee_evidence_path!} alt="Waybill" className="w-full h-full object-cover" />
               </div>
               <span className="text-[11px] font-medium text-kumo-subtle">Attached</span>
             </div>
@@ -598,14 +643,14 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
                       Waybill Proof of Delivery Slip
                     </div>
                     <div className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                      {selectedDelivery?.fee_evidence_path
-                        ? `Receipt attached for Order ${selectedDelivery.order_ref}`
+                      {isRenderableEvidenceUrl(selectedDelivery?.fee_evidence_path)
+                        ? `Receipt attached for Order ${selectedDelivery!.order_ref}`
                         : 'No waybill receipt image attached'}
                     </div>
                   </div>
                 </div>
 
-                {selectedDelivery?.fee_evidence_path && (
+                {isRenderableEvidenceUrl(selectedDelivery?.fee_evidence_path) && (
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
@@ -618,7 +663,7 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => openImageSafe(selectedDelivery.fee_evidence_path!, `Waybill-${selectedDelivery.order_ref}`)}
+                      onClick={() => openImageSafe(selectedDelivery!.fee_evidence_path!, `Waybill-${selectedDelivery!.order_ref}`)}
                       className="inline-flex items-center justify-center p-1.5 text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-200 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-lg hover:bg-zinc-50 dark:hover:bg-zinc-700 transition cursor-pointer"
                       title="Open in new browser tab"
                     >
@@ -628,14 +673,14 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
                 )}
               </div>
 
-              {selectedDelivery?.fee_evidence_path ? (
+              {isRenderableEvidenceUrl(selectedDelivery?.fee_evidence_path) ? (
                 <div 
                   onClick={() => setIsLightboxOpen(true)}
                   className="group relative rounded-lg border border-zinc-200 dark:border-zinc-800 overflow-hidden bg-zinc-950 flex items-center justify-center max-h-64 p-2 cursor-zoom-in hover:border-zinc-400 dark:hover:border-zinc-600 transition"
                   title="Click to view full size"
                 >
                   <img
-                    src={selectedDelivery.fee_evidence_path}
+                    src={selectedDelivery!.fee_evidence_path!}
                     alt="Waybill Proof of Delivery Slip"
                     className="max-h-60 w-auto object-contain rounded transition group-hover:scale-[1.01]"
                   />
@@ -664,7 +709,7 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
       </Dialog>
 
       {/* Waybill Full-Size Lightbox Modal */}
-      {isLightboxOpen && selectedDelivery?.fee_evidence_path && (
+      {isLightboxOpen && selectedDelivery && isRenderableEvidenceUrl(selectedDelivery.fee_evidence_path) && (
         <div 
           className="fixed inset-0 z-[70] flex flex-col bg-black/90 backdrop-blur-md animate-in fade-in duration-200"
           role="dialog"
@@ -740,7 +785,7 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
           >
             <div className="relative max-w-full max-h-full flex items-center justify-center">
               <img
-                src={selectedDelivery.fee_evidence_path}
+                src={selectedDelivery.fee_evidence_path || undefined}
                 alt={`Waybill Proof for Order ${selectedDelivery.order_ref}`}
                 className={cn(
                   'rounded-lg shadow-2xl transition-all duration-200 object-contain',

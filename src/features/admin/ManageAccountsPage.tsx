@@ -82,6 +82,12 @@ const ACTION_TO_PAGE_VIEW_PERMISSION: Record<string, string> = {
   'Recover Abandoned Carts & Customer Outreach': 'View Abandoned Carts Page',
   'Verify Paystack Transactions & Audit Channel Logs': 'View Payments & Transactions Page',
   'Edit Sales Inventory, Pricing & Menu Catalog': 'View Sales Inventory Page',
+  // Promo & Banner
+  'Create & Manage Discount Promo Codes': 'View Discount & Promo Codes Page',
+  'Manage & Publish Homepage Banners': 'View Homepage Banners Page',
+  'Create & Manage Offer Campaigns': 'View Offer & Promo Page',
+  // Logistics Zones
+  'Manage Delivery Zones & Pricing': 'View Delivery Zones Page',
   // Packaging
   'Execute Order Pack-out & Deduct Consumables': 'View Packaging Execution Page',
   'Manage Packaging Stock, Receipts & Reconciliations': 'View Packaging Materials Page',
@@ -119,14 +125,24 @@ const ACTION_TO_PAGE_VIEW_PERMISSION: Record<string, string> = {
   'Resolve Support Tickets & Incident Escalations': 'View Support & Help Desk Page',
 }
 
+const PAGE_VIEW_TO_CHILD_PERMISSIONS: Record<string, string[]> = Object.entries(ACTION_TO_PAGE_VIEW_PERMISSION).reduce(
+  (acc, [childPerm, parentPerm]) => {
+    if (!acc[parentPerm]) acc[parentPerm] = []
+    acc[parentPerm].push(childPerm)
+    return acc
+  },
+  {} as Record<string, string[]>
+)
+
 const applySmartPermissionToggle = (prev: string[], permLabel: string): string[] => {
   const isCurrentlyEnabled = prev.includes(permLabel)
   if (isCurrentlyEnabled) {
-    // Turning OFF
+    // Turning OFF a page view also disables its dependent action/sub-permissions so route access is actually revoked
+    const childPerms = new Set(PAGE_VIEW_TO_CHILD_PERMISSIONS[permLabel] || [])
     if (permLabel === 'View Executive Operations Overview') {
-      return prev.filter(p => p !== permLabel && !(HOME_OVERVIEW_SUB_PERMISSIONS as readonly string[]).includes(p))
+      HOME_OVERVIEW_SUB_PERMISSIONS.forEach(sub => childPerms.add(sub))
     }
-    return prev.filter(p => p !== permLabel)
+    return prev.filter(p => p !== permLabel && !childPerms.has(p))
   } else {
     // Turning ON
     const next = new Set(prev)
@@ -433,6 +449,13 @@ const OPERATIONAL_CATEGORY_PRESETS: Record<string, { label: string; permLabels: 
       ]
     },
     {
+      label: 'Delivery Zones Only',
+      permLabels: [
+        'View Delivery Zones Page',
+        'Manage Delivery Zones & Pricing'
+      ]
+    },
+    {
       label: 'Store Pickup Only',
       permLabels: [
         'View Store Pickup Counter Page',
@@ -460,9 +483,41 @@ const OPERATIONAL_CATEGORY_PRESETS: Record<string, { label: string; permLabels: 
       permLabels: [
         'View Dispatch Board Page',
         'View Delivery Schedule Page',
+        'View Delivery Zones Page',
         'View In-House Riders Page',
         'View Store Pickup Counter Page',
         'View Third-Party Delivery Page'
+      ]
+    }
+  ],
+  'Promo & Banner Management': [
+    {
+      label: 'Discount Codes Only',
+      permLabels: [
+        'View Discount & Promo Codes Page',
+        'Create & Manage Discount Promo Codes'
+      ]
+    },
+    {
+      label: 'Homepage Banners Only',
+      permLabels: [
+        'View Homepage Banners Page',
+        'Manage & Publish Homepage Banners'
+      ]
+    },
+    {
+      label: 'Offer & Promo Only',
+      permLabels: [
+        'View Offer & Promo Page',
+        'Create & Manage Offer Campaigns'
+      ]
+    },
+    {
+      label: 'View Only (All Promo)',
+      permLabels: [
+        'View Discount & Promo Codes Page',
+        'View Homepage Banners Page',
+        'View Offer & Promo Page'
       ]
     }
   ],
@@ -531,6 +586,8 @@ export const ManageAccountsPage: React.FC = () => {
     createCustomScope,
     updateCustomScope,
     deleteCustomScope,
+    roleBaselines,
+    updateRoleBaseline,
     hasPermission,
   } = useSmokeyOps()
 
@@ -557,11 +614,11 @@ export const ManageAccountsPage: React.FC = () => {
   const [accountToChangePassword, setAccountToChangePassword] = useState<AppUserAccount | null>(null)
   const [accountToDelete, setAccountToDelete] = useState<AppUserAccount | null>(null)
 
-  // Standardized role scope options showing baseline policies count matching Cloudflare reference
+  // Standardized role scope options showing saved baseline policies count
   const roleScopeOptions = useMemo(() => {
     const defaultRoles = SYSTEM_ROLE_CONFIGS.map(r => ({
       value: r.id,
-      label: `${r.label} (${(ROLE_DEFAULT_PERMISSIONS[r.id] || []).length} baseline policies)`,
+      label: `${r.label} (${(roleBaselines?.[r.id] || ROLE_DEFAULT_PERMISSIONS[r.id] || []).length} baseline policies)`,
       group: 'Standard Operational Scopes'
     }))
 
@@ -576,7 +633,7 @@ export const ManageAccountsPage: React.FC = () => {
       ...defaultRoles,
       ...customOptions
     ]
-  }, [customScopes])
+  }, [customScopes, roleBaselines])
 
 
   // -------------------------------------------------------------
@@ -829,7 +886,7 @@ export const ManageAccountsPage: React.FC = () => {
           role: profileRole,
           roleLabel: roleConfig?.label || targetStaff.roleLabel,
           scope_id: undefined,
-          ...(scopeChanged ? { permissions: [...(ROLE_DEFAULT_PERMISSIONS[profileRole] || [])] } : {}),
+          ...(scopeChanged ? { permissions: [...(roleBaselines?.[profileRole] || ROLE_DEFAULT_PERMISSIONS[profileRole] || [])] } : {}),
         }
     const updates: Partial<AppUserAccount> = {
       name: profileFullName.trim() || targetStaff.name,
@@ -947,7 +1004,7 @@ export const ManageAccountsPage: React.FC = () => {
       description: '',
       baseRole: 'kitchen',
       defaultLandingPath: '/production/packaging',
-      permissions: [...(ROLE_DEFAULT_PERMISSIONS['kitchen'] || [])]
+      permissions: [...(roleBaselines?.['kitchen'] || ROLE_DEFAULT_PERMISSIONS['kitchen'] || [])]
     })
     navigate('/accounts/matrix/create')
   }
@@ -961,7 +1018,8 @@ export const ManageAccountsPage: React.FC = () => {
     }
     const matchedRole = SYSTEM_ROLE_CONFIGS.find(r => r.id === scopeId)
     if (matchedRole) {
-      setMatrixPermissions([...(ROLE_DEFAULT_PERMISSIONS[matchedRole.id] || [])])
+      const savedBaseline = roleBaselines?.[matchedRole.id as UserRole] || ROLE_DEFAULT_PERMISSIONS[matchedRole.id] || []
+      setMatrixPermissions([...savedBaseline])
     } else {
       setMatrixPermissions([])
     }
@@ -1078,6 +1136,51 @@ export const ManageAccountsPage: React.FC = () => {
             label: 'Edit Sales Inventory, Pricing & Menu Catalog',
             category: 'Sales',
             description: 'Add new finished sales products, manually adjust finished stock, and configure menu selling prices.'
+          }
+        ]
+      },
+      {
+        id: 'promo',
+        name: 'Promo & Banner Management',
+        permissions: [
+          {
+            id: 'perm_promo_codes_view',
+            label: 'View Discount & Promo Codes Page',
+            category: 'Promo',
+            pageRoute: '/promo/codes',
+            description: 'Access /promo/codes to inspect active discount coupons, usage limits, and redemption history.'
+          },
+          {
+            id: 'perm_promo_codes_edit',
+            label: 'Create & Manage Discount Promo Codes',
+            category: 'Promo',
+            description: 'Create, edit, pause, and delete storefront coupon codes and promotional rules.'
+          },
+          {
+            id: 'perm_banners_view',
+            label: 'View Homepage Banners Page',
+            category: 'Promo',
+            pageRoute: '/promo/banners',
+            description: 'Access /promo/banners to inspect storefront hero banners and display schedules.'
+          },
+          {
+            id: 'perm_banners_edit',
+            label: 'Manage & Publish Homepage Banners',
+            category: 'Promo',
+            description: 'Upload, reorder, activate, or archive storefront homepage promotional banners.'
+          },
+          {
+            id: 'perm_promo_offers_view',
+            label: 'View Offer & Promo Page',
+            category: 'Promo',
+            pageRoute: '/promo/offers',
+            description: 'Access /promo/offers to inspect storefront promotional offers and pop-up campaigns.'
+          },
+          {
+            id: 'perm_promo_offers_edit',
+            label: 'Create & Manage Offer Campaigns',
+            category: 'Promo',
+            description: 'Configure promotional offer cards, priority rules, and active campaign windows.'
           }
         ]
       },
@@ -1255,6 +1358,19 @@ export const ManageAccountsPage: React.FC = () => {
             label: 'Manage & Dispatch Scheduled Orders',
             category: 'Logistics',
             description: 'Update scheduled delivery windows and release scheduled orders into active dispatch.'
+          },
+          {
+            id: 'perm_zones_view',
+            label: 'View Delivery Zones Page',
+            category: 'Logistics',
+            pageRoute: '/logistics/zones',
+            description: 'Access /logistics/zones to inspect Lagos delivery zones, covered areas, and shipping rates.'
+          },
+          {
+            id: 'perm_zones_edit',
+            label: 'Manage Delivery Zones & Pricing',
+            category: 'Logistics',
+            description: 'Create, edit, or deactivate delivery zones, assign Lagos areas, and update delivery fees.'
           },
           {
             id: 'perm_tracking',
@@ -1477,8 +1593,8 @@ export const ManageAccountsPage: React.FC = () => {
   const handleEditRoleChange = (newRole: UserRole) => {
     setEditRole(newRole)
     setEditScopeSelection(newRole)
-    const defaults = ROLE_DEFAULT_PERMISSIONS[newRole] || []
-    setEditPermissions(defaults)
+    const defaults = roleBaselines?.[newRole] || ROLE_DEFAULT_PERMISSIONS[newRole] || []
+    setEditPermissions([...defaults])
   }
 
   const togglePolicyPermission = (permLabel: string) => {
@@ -1569,30 +1685,17 @@ export const ManageAccountsPage: React.FC = () => {
     }
     const customMatch = (customScopes || []).find(s => s.id === matrixScope)
     if (customMatch) {
+      // updateCustomScope atomically updates both custom_scopes and all linked staff_accounts
       updateCustomScope(matrixScope, {
         permissions: [...matrixPermissions]
       })
-      availableAccounts.forEach(acc => {
-        if (acc.scope_id === matrixScope) {
-          updateAccount(acc.email, {
-            permissions: [...matrixPermissions]
-          })
-        }
-      })
-      showToast(`Custom scope "${customMatch.label}" baseline policy successfully saved`, 'success')
       navigate('/accounts')
       return
     }
 
     const matchedRole = SYSTEM_ROLE_CONFIGS.find(r => r.id === matrixScope)
-    // Persist updated policy permissions to matching accounts
-    availableAccounts.forEach(acc => {
-      if (acc.role === matrixScope) {
-        updateAccount(acc.email, {
-          permissions: [...matrixPermissions]
-        })
-      }
-    })
+    // Persist saved baseline + atomically apply to all non-custom-scoped accounts of this role
+    updateRoleBaseline(matrixScope as UserRole, [...matrixPermissions])
     showToast(`Policy successfully saved and applied to ${matchedRole?.label || matrixScope}`, 'success')
     navigate('/accounts')
   }
@@ -2576,7 +2679,7 @@ export const ManageAccountsPage: React.FC = () => {
                           setEditScopeSelection(newRole)
                           setEditRole(newRole)
                           const roleConfig = SYSTEM_ROLE_CONFIGS.find(r => r.id === newRole)
-                          const roleDefaults = ROLE_DEFAULT_PERMISSIONS[newRole] || []
+                          const roleDefaults = roleBaselines?.[newRole] || ROLE_DEFAULT_PERMISSIONS[newRole] || []
                           setEditPermissions([...roleDefaults])
                           showToast(`Assigned ${roleConfig?.label || newRole} baseline policies`, 'info')
                         }}
@@ -2721,33 +2824,46 @@ export const ManageAccountsPage: React.FC = () => {
                           {/* Expanded Policy Rows with Dashed Dividers matching Screenshot 2 */}
                           {isExpanded && (
                             <div className="divide-y divide-dashed divide-kumo-line/80 bg-kumo-base">
-                              {/* Operational Scope Presets for this Category */}
-                              {OPERATIONAL_CATEGORY_PRESETS[group.name] && (
-                                <div className="px-6 py-2.5 bg-kumo-canvas/30 border-b border-kumo-line flex items-center gap-2 flex-wrap">
-                                  <span className="text-[11px] font-semibold uppercase tracking-wider text-kumo-subtle mr-1">
-                                    Quick Presets:
-                                  </span>
-                                  {OPERATIONAL_CATEGORY_PRESETS[group.name].map(preset => {
-                                    const isPresetActive = preset.permLabels.every(l => editPermissions.includes(l)) &&
-                                      group.permissions.filter(p => !preset.permLabels.includes(p.label)).every(p => !editPermissions.includes(p.label))
-                                    return (
-                                      <button
-                                        key={preset.label}
-                                        type="button"
-                                        onClick={() => applyCategoryPreset(group.permissions.map(p => p.label), preset.permLabels)}
-                                        className={cn(
-                                          "px-2.5 py-1 rounded-lg text-xs font-medium border transition-all cursor-pointer",
-                                          isPresetActive
-                                            ? "bg-[#c0201f] text-white border-[#c0201f] shadow-2xs font-semibold"
-                                            : "bg-kumo-base text-kumo-default border-kumo-line hover:border-[#c0201f]/60 hover:text-kumo-strong"
-                                        )}
-                                      >
-                                        {preset.label}
-                                      </button>
-                                    )
-                                  })}
-                                </div>
-                              )}
+                              {/* Operational Scope Presets Dropdown for this Category */}
+                              {OPERATIONAL_CATEGORY_PRESETS[group.name] && (() => {
+                                const presets = OPERATIONAL_CATEGORY_PRESETS[group.name]
+                                const matchedPreset = presets.find(
+                                  (preset) =>
+                                    preset.permLabels.every((l) => editPermissions.includes(l)) &&
+                                    group.permissions
+                                      .filter((p) => !preset.permLabels.includes(p.label))
+                                      .every((p) => !editPermissions.includes(p.label))
+                                )
+                                return (
+                                  <div className="px-6 py-2.5 bg-kumo-canvas/30 border-b border-kumo-line flex flex-wrap items-center justify-between gap-2.5">
+                                    <span className="text-[11px] font-semibold uppercase tracking-wider text-kumo-subtle">
+                                      Quick Preset
+                                    </span>
+                                    <div className="w-full sm:w-64">
+                                      <Select
+                                        size="sm"
+                                        value={matchedPreset?.label || ''}
+                                        onChange={(e) => {
+                                          const chosen = presets.find((pr) => pr.label === e.target.value)
+                                          if (chosen) {
+                                            applyCategoryPreset(
+                                              group.permissions.map((p) => p.label),
+                                              chosen.permLabels
+                                            )
+                                          }
+                                        }}
+                                        options={[
+                                          { value: '', label: 'Select a quick preset...' },
+                                          ...presets.map((preset) => ({
+                                            value: preset.label,
+                                            label: preset.label,
+                                          })),
+                                        ]}
+                                      />
+                                    </div>
+                                  </div>
+                                )
+                              })()}
                               {filteredInGroup.map((perm) => {
                                 const isChecked = editPermissions.includes(perm.label)
                                 return (
@@ -3005,7 +3121,7 @@ export const ManageAccountsPage: React.FC = () => {
                   value={newScopeForm.baseRole}
                   onValueChange={(val) => {
                     const role = String(val) as UserRole
-                    const defaultPerms = ROLE_DEFAULT_PERMISSIONS[role] || []
+                    const defaultPerms = roleBaselines?.[role] || ROLE_DEFAULT_PERMISSIONS[role] || []
                     let defaultWorkspace = '/production/packaging'
                     if (role === 'sales_manager') defaultWorkspace = '/sales/orders'
                     else if (role === 'inventory') defaultWorkspace = '/inventory/raw'
@@ -3396,6 +3512,26 @@ export const ManageAccountsPage: React.FC = () => {
                 <p className="text-[13px] text-kumo-default leading-relaxed">
                   Define what permissions <strong className="text-kumo-strong font-semibold">{SYSTEM_ROLE_CONFIGS.find(r => r.id === matrixScope)?.label || (customScopes || []).find(s => s.id === matrixScope)?.label || matrixScope}</strong> should have within the account-level scope: <strong className="text-kumo-strong font-semibold">{matrixAppliesTo}</strong>.
                 </p>
+                {(() => {
+                  const customMatch = (customScopes || []).find(s => s.id === matrixScope)
+                  const affected = customMatch
+                    ? availableAccounts.filter(a => a.scope_id === matrixScope)
+                    : availableAccounts.filter(a => a.role === matrixScope && !a.scope_id && a.email.toLowerCase() !== 'fivedigita@gmail.com')
+                  return (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-kumo-canvas/50 border border-kumo-line text-[12px] text-kumo-subtle flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Applies live to <strong className="text-kumo-strong">{affected.length}</strong>{' '}
+                        {customMatch ? 'linked custom-scope' : 'standard'} staff {affected.length === 1 ? 'account' : 'accounts'}
+                        {affected.length > 0 ? `: ${affected.map(a => a.name).join(', ')}` : ' (no accounts currently linked — assign staff in Edit Profile)'}
+                      </span>
+                      {matrixScope === 'admin' && (
+                        <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                          Root Super Admin (fivedigita@gmail.com) remains immune to lockout
+                        </span>
+                      )}
+                    </div>
+                  )
+                })()}
 
                 {/* Search Input matching Screenshot 1 */}
                 <div className="relative">
@@ -3575,16 +3711,18 @@ export const ManageAccountsPage: React.FC = () => {
         subtitle="Display team members, configure system permissions, and manage access credentials across all offices."
         actions={
           <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate('/accounts/matrix')}
-              leftIcon={<Shield className="w-4 h-4" />}
-              className="h-10 px-4 text-[13px] font-medium"
-            >
-              Policy & Access
-            </Button>
-            {(currentAccount.role === 'admin' || hasPermission('perm_users')) && (
+            {hasPermission('perm_rbac') && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => navigate('/accounts/matrix')}
+                leftIcon={<Shield className="w-4 h-4" />}
+                className="h-10 px-4 text-[13px] font-medium"
+              >
+                Policy & Access
+              </Button>
+            )}
+            {hasPermission('perm_users') && (
               <Button
                 variant="primary"
                 size="sm"

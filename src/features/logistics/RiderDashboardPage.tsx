@@ -137,15 +137,45 @@ export const RiderDashboardPage: React.FC = () => {
     setDeclineTargetOrder(null)
   }
 
+  // Delivery PIN verification is on hold until backend enables it
+  const DELIVERY_PIN_ENABLED = false
+
   // Confirm Handover Dialog state
   const [confirmDeliveryTarget, setConfirmDeliveryTarget] = useState<LogisticsDelivery | null>(null)
+  const [deliveryPinInput, setDeliveryPinInput] = useState('')
+  const [deliveryPinError, setDeliveryPinError] = useState('')
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false)
   const [previewOrder, setPreviewOrder] = useState<LogisticsDelivery | null>(null)
   const [isLightboxOpen, setIsLightboxOpen] = useState(false)
   const [isImageZoomed, setIsImageZoomed] = useState(false)
 
-  const handleConfirmDelivered = (order: LogisticsDelivery) => {
-    markDelivered(order.id, order)
+  const closeConfirmDeliveryModal = () => {
     setConfirmDeliveryTarget(null)
+    setDeliveryPinInput('')
+    setDeliveryPinError('')
+    setIsVerifyingPin(false)
+  }
+
+  const handleConfirmDelivered = async (order: LogisticsDelivery) => {
+    if (!DELIVERY_PIN_ENABLED) {
+      await markDelivered(order.id, order)
+      closeConfirmDeliveryModal()
+      return
+    }
+    const cleanPin = deliveryPinInput.replace(/\D/g, '').trim()
+    if (cleanPin.length !== 4) {
+      setDeliveryPinError("Please enter the customer's 4-digit delivery PIN.")
+      return
+    }
+    setDeliveryPinError('')
+    setIsVerifyingPin(true)
+    const ok = await markDelivered(order.id, order, { pin: cleanPin })
+    setIsVerifyingPin(false)
+    if (ok) {
+      closeConfirmDeliveryModal()
+    } else {
+      setDeliveryPinError('Invalid delivery PIN. Please confirm the 4-digit code with the customer.')
+    }
   }
 
   // Clean Tab configuration (No icons in front of labels, per user requirement)
@@ -1478,7 +1508,7 @@ export const RiderDashboardPage: React.FC = () => {
       {/* ------------------------------------------------------------- */}
       <Dialog
         isOpen={confirmDeliveryTarget !== null}
-        onClose={() => setConfirmDeliveryTarget(null)}
+        onClose={closeConfirmDeliveryModal}
         title="Confirm Customer Handover"
         maxWidth="md"
         footer={
@@ -1486,16 +1516,22 @@ export const RiderDashboardPage: React.FC = () => {
             <Button
               variant="secondary"
               size="md"
-              onClick={() => setConfirmDeliveryTarget(null)}
+              onClick={closeConfirmDeliveryModal}
+              disabled={isVerifyingPin}
             >
               Cancel
             </Button>
             <Button
               variant="primary"
               size="md"
+              disabled={isVerifyingPin || (DELIVERY_PIN_ENABLED && deliveryPinInput.replace(/\D/g, '').length !== 4)}
               onClick={() => confirmDeliveryTarget && handleConfirmDelivered(confirmDeliveryTarget)}
             >
-              Confirm Delivered
+              {isVerifyingPin
+                ? 'Verifying PIN...'
+                : DELIVERY_PIN_ENABLED
+                  ? 'Verify PIN & Complete'
+                  : 'Confirm Delivered'}
             </Button>
           </div>
         }
@@ -1512,6 +1548,35 @@ export const RiderDashboardPage: React.FC = () => {
               Address: {confirmDeliveryTarget?.address}
             </p>
           </div>
+
+          {DELIVERY_PIN_ENABLED && (
+            <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-lg space-y-2">
+              <label htmlFor="rider-delivery-pin" className="block text-xs font-semibold text-amber-900 dark:text-amber-200">
+                Customer 4-Digit Delivery PIN <span className="text-red-600">*</span>
+              </label>
+              <input
+                id="rider-delivery-pin"
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                autoFocus
+                placeholder="Enter 4-digit PIN (e.g. 4829)"
+                value={deliveryPinInput}
+                onChange={(e) => {
+                  setDeliveryPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))
+                  if (deliveryPinError) setDeliveryPinError('')
+                }}
+                className="w-full h-11 px-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-zinc-900 text-center text-lg font-mono font-bold tracking-[0.35em] text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+              {deliveryPinError ? (
+                <p className="text-[11px] font-medium text-red-600 dark:text-red-400">{deliveryPinError}</p>
+              ) : (
+                <p className="text-[11px] text-amber-800 dark:text-amber-300 font-normal">
+                  Ask the customer for the 4-digit PIN shown on their order confirmation or tracking screen before handing over the order.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="p-3 bg-kumo-canvas border border-kumo-line rounded-lg space-y-2.5">
             <div className="flex items-center justify-between text-xs">

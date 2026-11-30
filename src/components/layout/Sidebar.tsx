@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect, useLayoutEffect } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { useSmokeyOps } from '@/context/SmokeyOpsContext'
+import { useSmokeyOps, isRootSuperAdmin } from '@/context/SmokeyOpsContext'
 import { useWarehouse } from '@/context/WarehouseContext'
 import { cn } from '@/lib/utils'
 import {
@@ -22,6 +22,7 @@ import {
   Building2,
   Package,
   HelpCircle,
+  Sparkles
 } from 'lucide-react'
 import { SignInActivityModal } from './SignInActivityModal'
 
@@ -75,6 +76,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
     kitchenTasks,
     packagingQueue,
     logisticsDeliveries,
+    thirdPartyDeliveries,
     scheduledOrders,
     storePickups,
     thirdPartySummaries
@@ -125,7 +127,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
     const activeDispatchesCount = logisticsDeliveries.filter(d => ['pending', 'assigned', 'in_transit', 'out_for_delivery'].includes(d.status)).length
     const scheduledOrdersCount = scheduledOrders.filter(o => o.order_status !== 'dispatched').length
     const pendingPickupsCount = storePickups.filter(p => p.order_status === 'ready_for_pickup').length
-    const thirdPartyCount = logisticsDeliveries.filter(d => d.rider_type === 'third_party').length
+    const thirdPartyCount = thirdPartyDeliveries.length > 0
+      ? thirdPartyDeliveries.length
+      : logisticsDeliveries.filter(d => d.rider_type === 'third_party').length
     const salesBadgeCount = liveSalesProducts.length || salesProducts.length
 
     const allSections: NavSection[] = [
@@ -139,6 +143,17 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
           { label: 'Abandoned Carts', href: '/sales/abandoned-carts' },
           { label: 'Payments', href: '/sales/payments' },
           { label: 'Sales Inventory', href: '/inventory/sales', badge: salesBadgeCount },
+        ],
+      },
+      {
+        id: 'promo',
+        title: 'PROMO & BANNER',
+        icon: Sparkles,
+        defaultHref: '/promo/codes',
+        items: [
+          { label: 'Discount & Promo Codes', href: '/promo/codes' },
+          { label: 'Homepage Banners', href: '/promo/banners' },
+          { label: 'Offer & Promo', href: '/promo/offers' },
         ],
       },
       {
@@ -180,6 +195,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
         items: [
           { label: 'Dispatch Board', href: '/logistics/board', badge: activeDispatchesCount > 0 ? activeDispatchesCount : undefined },
           { label: 'Delivery Schedule', href: '/logistics/schedule', badge: scheduledOrdersCount > 0 ? scheduledOrdersCount : undefined },
+          { label: 'Delivery Zones', href: '/logistics/zones' },
           { label: 'In-House Riders', href: '/logistics/riders', badge: riders.length },
           { label: 'Store Pickup Counter', href: '/logistics/pickup', badge: pendingPickupsCount > 0 ? pendingPickupsCount : undefined },
           { label: 'Third Party Delivery', href: '/logistics/third-party', badge: thirdPartyCount > 0 ? thirdPartyCount : undefined },
@@ -227,6 +243,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
     packagingQueue,
     packagingProducts.length,
     logisticsDeliveries,
+    thirdPartyDeliveries,
     scheduledOrders,
     riders.length,
     storePickups,
@@ -238,6 +255,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
     const saved = localStorage.getItem('ops_sidebar_open_sections')
     const defaults = {
       sales: true,
+      promo: true,
       inventory: true,
       production: true,
       packaging: true,
@@ -383,7 +401,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
           </div>
         ) : (
           <div className="flex h-[58px] shrink-0 items-center justify-between px-3">
-            {currentAccount.role === 'admin' ? (
+            {isRootSuperAdmin(currentAccount) ? (
               <button
                 type="button"
                 aria-label="Switch account profile"
@@ -424,7 +442,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
         )}
 
         {/* Account Menu Popover */}
-        {isAccountMenuOpen && !isCollapsed && currentAccount.role === 'admin' && (
+        {isAccountMenuOpen && !isCollapsed && isRootSuperAdmin(currentAccount) && (
           <>
             <div
               className="fixed inset-0 z-40"
@@ -434,8 +452,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
               {/* Pointer Arrow Notch */}
               <div className="absolute -top-[6px] left-[88px] w-3 h-3 bg-white dark:bg-zinc-900 border-t border-l border-zinc-200/90 dark:border-zinc-800 rotate-45 z-30" />
 
-            {/* Search accounts... (Admin only) */}
-              {currentAccount.role === 'admin' ? (
+            {/* Search accounts... (Root Super Admin only) */}
+              {isRootSuperAdmin(currentAccount) ? (
                 <>
                   <div className="relative z-20 flex items-center gap-3 px-4 py-3 border-b border-zinc-200/80 dark:border-zinc-800 rounded-t-2xl bg-white dark:bg-zinc-900">
                     <Search className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 stroke-[1.75]" />
@@ -497,8 +515,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
                 </div>
               )}
 
-              {/* Action Footer: + Create Account, Manage Account & Manage Offices (Admin only) */}
-              {currentAccount.role === 'admin' && (
+              {/* Action Footer: + Create Account, Manage Account & Manage Offices (Root Super Admin only) */}
+              {isRootSuperAdmin(currentAccount) && (
                 <div className="relative z-20 border-t border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900 rounded-b-2xl">
                   <button
                     type="button"
@@ -720,8 +738,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
               </div>
             </button>
 
-            {/* Sign-in Activity (Admin Only) */}
-            {currentAccount.role === 'admin' && (
+            {/* Sign-in Activity (Root Super Admin Only) */}
+            {isRootSuperAdmin(currentAccount) && (
               <button
                 type="button"
                 onClick={() => setIsActivityModalOpen(true)}
@@ -783,7 +801,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
               <HelpCircle className="w-4 h-4" />
             </button>
 
-            {currentAccount.role === 'admin' && (
+            {isRootSuperAdmin(currentAccount) && (
               <button
                 type="button"
                 onClick={() => setIsActivityModalOpen(true)}

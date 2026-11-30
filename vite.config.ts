@@ -113,6 +113,7 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       {
         name: 'supabase-api-dev-middleware',
+        apply: 'serve',
         async transformIndexHtml(html) {
           await ensureCacheWarm()
           const payload = JSON.stringify({

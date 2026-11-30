@@ -23,6 +23,8 @@ export class OrderSyncManager {
   private static connectionStatus: 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' = 'DISCONNECTED'
   private static wasDisconnected = false
 
+  private static productDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
   /**
    * Initializes the consolidated Realtime channel and local cross-tab BroadcastChannel.
    * Safe to call multiple times; idempotently reuses existing channels.
@@ -62,17 +64,49 @@ export class OrderSyncManager {
         }
       )
 
-      // 2. Postgres Changes: products table
+      // 2. Postgres Changes: products table (debounced to coalesce bulk ops updates)
       ch.on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'products' },
         () => {
-          this.notifyListeners({
-            event: 'products.updated',
-            order_id: '',
-            order_ref: '',
-            updated_at: new Date().toISOString()
-          })
+          if (this.productDebounceTimer) {
+            clearTimeout(this.productDebounceTimer)
+          }
+          this.productDebounceTimer = setTimeout(() => {
+            this.productDebounceTimer = null
+            this.notifyListeners({
+              event: 'products.updated',
+              order_id: '',
+              order_ref: '',
+              updated_at: new Date().toISOString()
+            })
+          }, 350)
+        }
+      )
+
+      // 2b. Postgres Changes: app_settings table (real-time RBAC accounts, custom_scopes, role_baselines)
+      ch.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'app_settings' },
+        (payload: any) => {
+          const row = payload?.new
+          if (!row?.key) return
+          if (row.key === 'staff_accounts' || row.key === 'custom_scopes' || row.key === 'role_baselines') {
+            this.notifyListeners(
+              {
+                event: 'system.accounts_updated',
+                order_id: '',
+                order_ref: '',
+                updated_at: row.updated_at || new Date().toISOString(),
+                data: {
+                  accounts: row.key === 'staff_accounts' ? row.value : undefined,
+                  customScopes: row.key === 'custom_scopes' ? row.value : undefined,
+                  roleBaselines: row.key === 'role_baselines' ? row.value : undefined,
+                },
+              },
+              false
+            )
+          }
         }
       )
 
@@ -118,6 +152,17 @@ export class OrderSyncManager {
       ch.on('broadcast', { event: 'accounts_permissions_updated' }, (payload: any) => {
         this.notifyListeners({
           event: 'system.accounts_updated',
+          order_id: '',
+          order_ref: '',
+          updated_at: new Date().toISOString(),
+          data: payload?.payload
+        })
+      })
+
+      // 5b. Broadcast: fleet riders / payout ledger updated
+      ch.on('broadcast', { event: 'riders_updated' }, (payload: any) => {
+        this.notifyListeners({
+          event: 'system.riders_updated',
           order_id: '',
           order_ref: '',
           updated_at: new Date().toISOString(),
@@ -322,6 +367,76 @@ export class OrderSyncManager {
   }
 
   /**
+   * Broadcast an authoritative fleet_riders update across connected staff sessions and tabs.
+   */
+  static async broadcastRidersUpdate(fleetRiders: any[]): Promise<void> {
+    if (!Array.isArray(fleetRiders)) return
+    const updatedAt = new Date().toISOString()
+    const payload = { fleetRiders, updated_at: updatedAt }
+    this.notifyListeners(
+      {
+        event: 'system.riders_updated',
+        order_id: '',
+        order_ref: '',
+        updated_at: updatedAt,
+        data: payload,
+      },
+      true
+    )
+    if (!this.channel) {
+      this.init()
+    }
+    if (this.channel) {
+      try {
+        await this.channel.send({
+          type: 'broadcast',
+          event: 'riders_updated',
+          payload,
+        })
+      } catch (err) {
+        console.warn('[OrderSyncManager] Broadcast riders update error:', err)
+      }
+    }
+  }
+
+  /**
+   * Broadcast an authoritative accounts / customScopes / roleBaselines update across sessions and tabs.
+   */
+  static async broadcastAccountsUpdate(payload: {
+    accounts?: any[]
+    customScopes?: any[]
+    roleBaselines?: Record<string, string[]>
+  }): Promise<void> {
+    if (!payload) return
+    const updatedAt = new Date().toISOString()
+    const eventPayload = { ...payload, updated_at: updatedAt }
+    this.notifyListeners(
+      {
+        event: 'system.accounts_updated',
+        order_id: '',
+        order_ref: '',
+        updated_at: updatedAt,
+        data: eventPayload,
+      },
+      true
+    )
+    if (!this.channel) {
+      this.init()
+    }
+    if (this.channel) {
+      try {
+        await this.channel.send({
+          type: 'broadcast',
+          event: 'accounts_permissions_updated',
+          payload: eventPayload,
+        })
+      } catch (err) {
+        console.warn('[OrderSyncManager] Broadcast accounts update error:', err)
+      }
+    }
+  }
+
+  /**
    * Notify all registered in-process listeners, and optionally post to local BroadcastChannel.
    */
   private static notifyListeners(event: OrderSyncEvent, forwardToTabs = true): void {
@@ -383,6 +498,10 @@ export class OrderSyncManager {
    * Destroy connection cleanly on application shutdown
    */
   static destroy(): void {
+    if (this.productDebounceTimer) {
+      clearTimeout(this.productDebounceTimer)
+      this.productDebounceTimer = null
+    }
     if (this.channel) {
       supabase.removeChannel(this.channel)
       this.channel = null

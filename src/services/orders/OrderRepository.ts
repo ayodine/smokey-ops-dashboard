@@ -22,6 +22,11 @@ const ORDER_SELECT_COLUMNS = [
   'paystack_ref',
   'notes',
   'channel',
+  'traffic_source',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'ad_click_id',
   'created_at',
   'updated_at',
   'deleted_at',
@@ -168,12 +173,16 @@ export class OrderRepository {
     if (!idOrRef) return false
     const canonicalRef = getCanonicalOrderRef(idOrRef) || String(idOrRef).trim()
 
-    // 1. Sync dev server middleware cache if present
-    fetch('/api/update-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: canonicalRef, updates }),
-    }).catch(() => {})
+    // 1. Sync dev server middleware cache if present (local Vite dev only)
+    const isLocalDev = typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    if (isLocalDev) {
+      fetch('/api/update-order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: canonicalRef, updates }),
+      }).catch(() => {})
+    }
 
     // 2. Authoritative database update in Supabase
     try {
@@ -189,10 +198,13 @@ export class OrderRepository {
         return false
       }
 
-      // Update OrderCache only from confirmed server result
-      if (data) {
-        OrderCache.putOrder(data as unknown as AuthoritativeOrder).catch(() => {})
+      if (!data) {
+        console.error(`[OrderRepository] Order ${canonicalRef} not found or update blocked by RLS`)
+        return false
       }
+
+      // Update OrderCache only from confirmed server result
+      OrderCache.putOrder(data as unknown as AuthoritativeOrder).catch(() => {})
 
       return true
     } catch (err) {

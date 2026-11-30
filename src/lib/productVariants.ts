@@ -175,10 +175,25 @@ export function resolveProductVariantMeta(product: {
   const normName = String(product.name || '').toLowerCase().trim()
   const normSku = String(product.sku || '').toUpperCase().trim()
 
+  const hasPositiveId = !Number.isNaN(pid) && pid > 0
+
   for (const group of PARENT_PRODUCT_GROUPS) {
     for (const v of group.variants) {
+      if (hasPositiveId) {
+        if (pid === v.product_id) {
+          return {
+            parent_group_key: group.parent_group_key,
+            parent_id: group.parent_id,
+            parent_name: group.parent_name,
+            category_id: group.category_id,
+            variant_label: v.variant_label,
+            sort_order: v.sort_order,
+            sku: v.sku,
+          }
+        }
+        continue
+      }
       if (
-        (!Number.isNaN(pid) && pid > 0 && pid === v.product_id) ||
         (normSku && (normSku === v.sku || normSku === `SMK-${String(v.product_id).padStart(4, '0')}`)) ||
         (normName && v.match_names.includes(normName))
       ) {

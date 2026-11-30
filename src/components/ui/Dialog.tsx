@@ -14,6 +14,8 @@ export interface DialogProps {
   zIndex?: string
 }
 
+const openDialogStack: symbol[] = []
+
 export const Dialog: React.FC<DialogProps> = ({
   isOpen,
   onClose,
@@ -25,19 +27,33 @@ export const Dialog: React.FC<DialogProps> = ({
   className,
   zIndex = 'z-50',
 }) => {
+  const onCloseRef = React.useRef(onClose)
+  onCloseRef.current = onClose
+
   useEffect(() => {
+    if (!isOpen) return
+
+    const token = Symbol('dialog')
+    openDialogStack.push(token)
+    document.body.style.overflow = 'hidden'
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && openDialogStack[openDialogStack.length - 1] === token) {
+        e.stopPropagation()
+        onCloseRef.current()
+      }
     }
-    if (isOpen) {
-      document.body.style.overflow = 'hidden'
-      window.addEventListener('keydown', handleKeyDown)
-    }
+
+    window.addEventListener('keydown', handleKeyDown)
     return () => {
-      document.body.style.overflow = 'unset'
+      const idx = openDialogStack.lastIndexOf(token)
+      if (idx !== -1) openDialogStack.splice(idx, 1)
+      if (openDialogStack.length === 0) {
+        document.body.style.overflow = 'unset'
+      }
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [isOpen, onClose])
+  }, [isOpen])
 
   if (!isOpen) return null
 

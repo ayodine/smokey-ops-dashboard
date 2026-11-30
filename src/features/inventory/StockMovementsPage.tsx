@@ -48,7 +48,8 @@ const normalizeUnit = (u?: string) => {
 }
 
 export const StockMovementsPage: React.FC = () => {
-  const { rawMovements, salesMovements, interStationTransfers } = useSmokeyOps()
+  const { rawMovements, salesMovements, interStationTransfers, hasPermission } = useSmokeyOps()
+  const canManageMovements = hasPermission('perm_movements_edit')
   const [activeTab, setActiveTab] = useState<'all' | 'raw' | 'packaging' | 'sales' | 'transfers'>('all')
   const [actionFilter, setActionFilter] = useState<string>('all')
   const [dateRange, setDateRange] = useState<DateRange | null>(null)
@@ -390,6 +391,7 @@ export const StockMovementsPage: React.FC = () => {
           searchable={true}
           searchPlaceholder="Search transfer voucher, items, or actor..."
           title="Store Transfers Ledger"
+          enableExport={canManageMovements}
           exportFilename={`smokey-store-transfers-${new Date().toISOString().slice(0, 10)}`}
           dateField={(t) => t.created_at}
           onDateRangeChange={setDateRange}
@@ -413,6 +415,7 @@ export const StockMovementsPage: React.FC = () => {
               ? 'Finished Goods Deposits & Dispatches'
               : 'Master Stock Movement Ledger'
           }
+          enableExport={canManageMovements}
           exportFilename={`smokey-stock-movements-${activeTab}-${new Date().toISOString().slice(0, 10)}`}
           dateField={(m) => m.created_at}
           onDateRangeChange={setDateRange}

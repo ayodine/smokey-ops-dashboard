@@ -118,7 +118,7 @@ const FAQ_ITEMS: FaqItem[] = [
 export const SupportHelpDeskPage: React.FC = () => {
   const { selectedWarehouse, facilities } = useWarehouse()
   const { currentAccount, hasPermission } = useSmokeyOps()
-  const canManageTickets = currentAccount?.role === 'admin' || hasPermission('perm_support_manage')
+  const canManageTickets = hasPermission('perm_support_manage')
   const [activeModal, setActiveModal] = useState<SupportModalType>('none')
   const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -142,6 +142,9 @@ export const SupportHelpDeskPage: React.FC = () => {
   })
 
   useEffect(() => {
+    const isLocalDev = typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    if (!isLocalDev) return
     let cancelled = false
     fetch('/api/app-settings?key=support_tickets')
       .then(r => r.ok ? r.json() : null)
@@ -158,11 +161,15 @@ export const SupportHelpDeskPage: React.FC = () => {
   useEffect(() => {
     try {
       localStorage.setItem('smokey_support_tickets', JSON.stringify(tickets))
-      fetch('/api/app-settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key: 'support_tickets', value: tickets }),
-      }).catch(() => {})
+      const isLocalDev = typeof window !== 'undefined' &&
+        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      if (isLocalDev) {
+        fetch('/api/app-settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: 'support_tickets', value: tickets }),
+        }).catch(() => {})
+      }
     } catch {
       // ignore
     }
