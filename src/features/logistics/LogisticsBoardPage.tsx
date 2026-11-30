@@ -38,7 +38,14 @@ import {
 } from 'lucide-react'
 import { openImageSafe, downloadImage } from '@/lib/imageUtils'
 import { cn } from '@/lib/utils'
-import { getCanonicalOrderRef, extractNumericOrderId, deduplicateByOrderRef, isStorePickupOrder } from '@/lib/orderCanonical'
+import {
+  getCanonicalOrderRef,
+  extractNumericOrderId,
+  deduplicateByOrderRef,
+  isStorePickupOrder,
+  getEffectiveRiderDeliveryFee,
+  isFreeDeliveryPromoOrder,
+} from '@/lib/orderCanonical'
 import { OPS_FRESH_START_CUTOFF } from '@/context/SmokeyOpsContext'
 import { OrderQueries, OrderSyncManager, type OrderCursor, type AuthoritativeOrder } from '@/services/orders'
 
@@ -73,7 +80,11 @@ function mapAuthoritativeToLogisticsDelivery(raw: AuthoritativeOrder, idx = 0): 
     booked_fee: raw.booked_fee ? Number(raw.booked_fee) : null,
     total_amount: Number(raw.total) || 0,
     status,
-    delivery_fee: Number(raw.delivery_fee) || 0,
+    delivery_fee: getEffectiveRiderDeliveryFee(raw),
+    base_delivery_fee: Number(raw.base_delivery_fee) || 0,
+    delivery_zone: raw.delivery_zone || null,
+    customer_delivery_fee: Number(raw.delivery_fee) || 0,
+    is_free_delivery_promo: isFreeDeliveryPromoOrder(raw),
     dispatch_date: (raw.created_at || new Date().toISOString()).split('T')[0],
     pickup_at: raw.pickup_at || null,
     delivered_at: raw.delivered_at || null,
@@ -472,8 +483,17 @@ export const LogisticsBoardPage: React.FC = () => {
     },
     {
       key: 'delivery_fee',
-      header: 'Customer Fee',
-      accessor: (d) => <span className="font-medium text-kumo-strong font-mono">{formatNaira(d.delivery_fee)}</span>,
+      header: 'Rider Delivery Fee',
+      accessor: (d) => (
+        <div className="flex flex-col">
+          <span className="font-medium text-kumo-strong font-mono">{formatNaira(d.delivery_fee)}</span>
+          {d.is_free_delivery_promo && (
+            <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+              Promo Covered (Cust: ₦0)
+            </span>
+          )}
+        </div>
+      ),
       sortValue: (d) => d.delivery_fee,
     },
     {
@@ -768,8 +788,13 @@ export const LogisticsBoardPage: React.FC = () => {
               <span className="text-zinc-900 dark:text-zinc-100 font-medium text-right truncate max-w-xs">{selectedDelivery?.address}</span>
             </div>
             <div className="p-3.5 flex justify-between items-center">
-              <span className="text-zinc-500 dark:text-zinc-400">Customer Paid Fee</span>
-              <span className="font-semibold text-zinc-900 dark:text-zinc-100 font-mono">{formatNaira(selectedDelivery?.delivery_fee || 0)}</span>
+              <span className="text-zinc-500 dark:text-zinc-400">
+                {selectedDelivery?.is_free_delivery_promo ? 'Rider Zone Fee (Promo Covered)' : 'Delivery Fee'}
+              </span>
+              <span className="font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
+                {formatNaira(selectedDelivery?.delivery_fee || 0)}
+                {selectedDelivery?.is_free_delivery_promo ? ' (Cust: ₦0)' : ''}
+              </span>
             </div>
           </div>
 
@@ -1024,8 +1049,17 @@ export const LogisticsBoardPage: React.FC = () => {
                   <span className="text-zinc-900 dark:text-zinc-100 font-medium">{selectedDetailsDelivery.items_summary}</span>
                 </div>
                 <div className="flex items-start text-[13px]">
-                  <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Customer Paid Fee</span>
-                  <span className="text-zinc-900 dark:text-zinc-100 font-semibold font-mono">{formatNaira(selectedDetailsDelivery.delivery_fee)}</span>
+                  <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">
+                    {selectedDetailsDelivery.is_free_delivery_promo ? 'Rider Zone Fee' : 'Customer Paid Fee'}
+                  </span>
+                  <div className="flex flex-col">
+                    <span className="text-zinc-900 dark:text-zinc-100 font-semibold font-mono">{formatNaira(selectedDetailsDelivery.delivery_fee)}</span>
+                    {selectedDetailsDelivery.is_free_delivery_promo && (
+                      <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                        Free Delivery Promo — Customer paid ₦0, rider covered at zone fee
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 

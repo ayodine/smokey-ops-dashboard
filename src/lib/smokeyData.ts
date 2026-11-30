@@ -571,6 +571,9 @@ export interface PackagingQueueOrder {
   address: string
   total_amount: number
   delivery_fee: number
+  base_delivery_fee?: number | null
+  delivery_zone?: string | null
+  is_free_delivery_promo?: boolean
   delivery_mode: 'instant' | 'scheduled'
   payment_status: 'paid' | 'pending'
   order_status: 'ready_for_fulfillment' | 'in_packaging' | 'packaged'
@@ -612,6 +615,10 @@ export interface LogisticsDelivery {
   phone: string
   address: string
   delivery_fee: number
+  base_delivery_fee?: number | null
+  delivery_zone?: string | null
+  customer_delivery_fee?: number
+  is_free_delivery_promo?: boolean
   total_amount?: number
   booked_fee?: number | null
   rider_type: 'internal' | 'third_party'
@@ -1975,6 +1982,9 @@ export interface WebsiteOrder {
   raw_items?: any[]
   total_amount: number
   delivery_fee: number
+  base_delivery_fee?: number | null
+  delivery_zone?: string | null
+  is_free_delivery_promo?: boolean
   channel: string
   traffic_source?: string | null
   utm_source?: string | null

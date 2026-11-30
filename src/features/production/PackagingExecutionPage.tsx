@@ -1,7 +1,13 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { PackagingQueueOrder, PackagingMaterialDaily } from '@/lib/smokeyData'
-import { getCanonicalOrderRef, extractNumericOrderId, deduplicateByOrderRef } from '@/lib/orderCanonical'
+import {
+  getCanonicalOrderRef,
+  extractNumericOrderId,
+  deduplicateByOrderRef,
+  isStorePickupOrder,
+  isFreeDeliveryPromoOrder,
+} from '@/lib/orderCanonical'
 import { OrderQueries, OrderSyncManager, type OrderCursor, type AuthoritativeOrder } from '@/services/orders'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
@@ -54,6 +60,9 @@ const mapAuthoritativeToPackagingOrder = (raw: AuthoritativeOrder): PackagingQue
     address: raw.delivery_address || 'Store Pickup',
     total_amount: Number(raw.total) || 0,
     delivery_fee: Number(raw.delivery_fee) || 0,
+    base_delivery_fee: Number(raw.base_delivery_fee) || 0,
+    delivery_zone: raw.delivery_zone || null,
+    is_free_delivery_promo: isFreeDeliveryPromoOrder(raw),
     delivery_mode: isScheduled ? 'scheduled' : 'instant',
     payment_status: (raw.paid_at || raw.status === 'processing' || raw.status === 'delivered') ? 'paid' : 'pending',
     order_status: (raw.packaging_status as any) || (raw.delivery_status === 'Delivered' ? 'packaged' : 'ready_for_fulfillment'),
@@ -293,7 +302,8 @@ export const PackagingExecutionPage: React.FC = () => {
       key: 'destination',
       header: 'Delivery Zone / Type',
       accessor: (o) => {
-        const isPickup = (o.address || '').toLowerCase().includes('pickup') || (o.address || '').toLowerCase().includes('counter') || o.delivery_fee === 0
+        const isPickup = isStorePickupOrder(o)
+        const isPromoFree = !isPickup && isFreeDeliveryPromoOrder(o)
         return (
           <div className="space-y-1">
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -315,6 +325,11 @@ export const PackagingExecutionPage: React.FC = () => {
                   </>
                 )}
               </span>
+              {isPromoFree && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
+                  Free Delivery Promo
+                </span>
+              )}
               <span className="text-[10px] text-zinc-500 uppercase font-medium">{o.delivery_mode} mode</span>
             </div>
             <span className="text-xs text-kumo-strong block truncate max-w-xs">{o.address}</span>
@@ -333,7 +348,7 @@ export const PackagingExecutionPage: React.FC = () => {
       header: 'Action',
       defaultWidth: 180,
       accessor: (o) => {
-        const isPickup = (o.address || '').toLowerCase().includes('pickup') || (o.address || '').toLowerCase().includes('counter') || o.delivery_fee === 0
+        const isPickup = isStorePickupOrder(o)
         return (
           <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
             {hasPermission('perm_packout') ? (
@@ -430,7 +445,7 @@ export const PackagingExecutionPage: React.FC = () => {
       key: 'status',
       header: 'Logistics Routing',
       accessor: (o) => {
-        const isPickup = (o.address || '').toLowerCase().includes('pickup') || (o.address || '').toLowerCase().includes('counter') || o.delivery_fee === 0
+        const isPickup = isStorePickupOrder(o)
         return isPickup ? (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-400 dark:border-indigo-800">
             <ShoppingBag className="w-3 h-3" />
@@ -970,9 +985,9 @@ export const PackagingExecutionPage: React.FC = () => {
                       setIsDetailsModalOpen(false)
                       startPackagingOrder(o.id, [], true)
                     }}
-                    leftIcon={(selectedDetailsOrder.address || '').toLowerCase().includes('pickup') || (selectedDetailsOrder.address || '').toLowerCase().includes('counter') || selectedDetailsOrder.delivery_fee === 0 ? <ShoppingBag className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
+                    leftIcon={isStorePickupOrder(selectedDetailsOrder) ? <ShoppingBag className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
                   >
-                    {(selectedDetailsOrder.address || '').toLowerCase().includes('pickup') || (selectedDetailsOrder.address || '').toLowerCase().includes('counter') || selectedDetailsOrder.delivery_fee === 0 ? 'Pack to Pickup' : 'Pack & Dispatch'}
+                    {isStorePickupOrder(selectedDetailsOrder) ? 'Pack to Pickup' : 'Pack & Dispatch'}
                   </Button>
                 )}
                 {selectedDetailsOrder.order_status === 'packaged' && (
