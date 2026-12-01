@@ -86,25 +86,44 @@ export function isStorePickupOrder(order: any): boolean {
  */
 export function isFreeDeliveryPromoOrder(order: any): boolean {
   if (!order || isStorePickupOrder(order)) return false
-  const customerFee = Number(order.customer_delivery_fee ?? order.delivery_fee) || 0
+  const rawCustomerFee = order.customer_delivery_fee ?? order.delivery_fee
+  const customerFee = Number(rawCustomerFee)
   const baseFee = Number(order.base_delivery_fee) || 0
-  return customerFee === 0 && baseFee > 0
+  return (rawCustomerFee === null || rawCustomerFee === undefined || customerFee === 0) && baseFee > 0
+}
+
+/**
+ * True when an order received EITHER free delivery (₦0) OR a reduced-fee promo override
+ * (e.g., customer paid ₦500 on a ₦4,500 zone) where rider accounting still owes the full base zone fee.
+ */
+export function isSubsidizedDeliveryPromoOrder(order: any): boolean {
+  if (!order || isStorePickupOrder(order)) return false
+  const baseFee = Number(order.base_delivery_fee) || 0
+  if (baseFee <= 0) return false
+  const rawCustomerFee = order.customer_delivery_fee ?? order.delivery_fee
+  const customerFee = rawCustomerFee === null || rawCustomerFee === undefined ? 0 : Number(rawCustomerFee)
+  return Number.isFinite(customerFee) && customerFee >= 0 && customerFee < baseFee
 }
 
 /**
  * Returns the fee used for rider trip accounting and dispatch payout:
  * - 0 for Store Pickup / Walk-in POS
- * - customer-paid delivery_fee when > 0
- * - underlying zone base_delivery_fee when delivery_fee === 0 (free-delivery promo)
+ * - MAX(delivery_fee, base_delivery_fee) when either is > 0:
+ *     * Free delivery promo (0 vs 4000) -> 4000
+ *     * Reduced-fee promo override (500 vs 4500) -> 4500
+ *     * 2x Dedicated Dispatch surcharge (8000 vs 4000) -> 8000
  * - fallback (default 3000) only when neither fee is present
  */
 export function getEffectiveRiderDeliveryFee(order: any, fallback = 3000): number {
   if (!order) return fallback
   if (isStorePickupOrder(order)) return 0
   const fee = Number(order.delivery_fee)
-  if (Number.isFinite(fee) && fee > 0) return fee
   const baseFee = Number(order.base_delivery_fee)
-  if (Number.isFinite(baseFee) && baseFee > 0) return baseFee
+  const bestFee = Math.max(
+    Number.isFinite(fee) && fee > 0 ? fee : 0,
+    Number.isFinite(baseFee) && baseFee > 0 ? baseFee : 0
+  )
+  if (bestFee > 0) return bestFee
   return fallback
 }
 

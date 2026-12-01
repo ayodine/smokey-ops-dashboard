@@ -644,6 +644,8 @@ export interface ScheduledOrder {
   address: string
   total_amount: number
   delivery_fee: number
+  base_delivery_fee?: number | null
+  delivery_zone?: string | null
   scheduled_delivery_at: string
   payment_status: 'paid' | 'pending'
   order_status: 'payment_confirmed' | 'in_queue' | 'dispatched'
@@ -698,6 +700,9 @@ export interface CompactRiderTrip {
   customer_name?: string
   address?: string
   delivery_fee?: number
+  base_delivery_fee?: number
+  customer_delivery_fee?: number
+  delivery_zone?: string | null
   status?: string
   dispatch_date?: string
   pickup_at?: string | null

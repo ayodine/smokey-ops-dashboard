@@ -45,6 +45,7 @@ import {
   isStorePickupOrder,
   getEffectiveRiderDeliveryFee,
   isFreeDeliveryPromoOrder,
+  isSubsidizedDeliveryPromoOrder,
 } from '@/lib/orderCanonical'
 import { OPS_FRESH_START_CUTOFF } from '@/context/SmokeyOpsContext'
 import { OrderQueries, OrderSyncManager, type OrderCursor, type AuthoritativeOrder } from '@/services/orders'
@@ -487,9 +488,9 @@ export const LogisticsBoardPage: React.FC = () => {
       accessor: (d) => (
         <div className="flex flex-col">
           <span className="font-medium text-kumo-strong font-mono">{formatNaira(d.delivery_fee)}</span>
-          {d.is_free_delivery_promo && (
+          {(d.is_free_delivery_promo || isSubsidizedDeliveryPromoOrder(d)) && (
             <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-              Promo Covered (Cust: ₦0)
+              Promo Covered (Cust: {formatNaira(d.customer_delivery_fee ?? 0)})
             </span>
           )}
         </div>
@@ -789,11 +790,13 @@ export const LogisticsBoardPage: React.FC = () => {
             </div>
             <div className="p-3.5 flex justify-between items-center">
               <span className="text-zinc-500 dark:text-zinc-400">
-                {selectedDelivery?.is_free_delivery_promo ? 'Rider Zone Fee (Promo Covered)' : 'Delivery Fee'}
+                {(selectedDelivery?.is_free_delivery_promo || isSubsidizedDeliveryPromoOrder(selectedDelivery)) ? 'Rider Zone Fee (Promo Covered)' : 'Delivery Fee'}
               </span>
               <span className="font-semibold text-zinc-900 dark:text-zinc-100 font-mono">
                 {formatNaira(selectedDelivery?.delivery_fee || 0)}
-                {selectedDelivery?.is_free_delivery_promo ? ' (Cust: ₦0)' : ''}
+                {(selectedDelivery?.is_free_delivery_promo || isSubsidizedDeliveryPromoOrder(selectedDelivery))
+                  ? ` (Cust: ${formatNaira(selectedDelivery?.customer_delivery_fee ?? 0)})`
+                  : ''}
               </span>
             </div>
           </div>
@@ -1050,13 +1053,13 @@ export const LogisticsBoardPage: React.FC = () => {
                 </div>
                 <div className="flex items-start text-[13px]">
                   <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">
-                    {selectedDetailsDelivery.is_free_delivery_promo ? 'Rider Zone Fee' : 'Customer Paid Fee'}
+                    {(selectedDetailsDelivery.is_free_delivery_promo || isSubsidizedDeliveryPromoOrder(selectedDetailsDelivery)) ? 'Rider Zone Fee' : 'Customer Paid Fee'}
                   </span>
                   <div className="flex flex-col">
                     <span className="text-zinc-900 dark:text-zinc-100 font-semibold font-mono">{formatNaira(selectedDetailsDelivery.delivery_fee)}</span>
-                    {selectedDetailsDelivery.is_free_delivery_promo && (
+                    {(selectedDetailsDelivery.is_free_delivery_promo || isSubsidizedDeliveryPromoOrder(selectedDetailsDelivery)) && (
                       <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                        Free Delivery Promo — Customer paid ₦0, rider covered at zone fee
+                        Promo Delivery — Customer paid {formatNaira(selectedDetailsDelivery.customer_delivery_fee ?? 0)}, rider covered at zone fee
                       </span>
                     )}
                   </div>

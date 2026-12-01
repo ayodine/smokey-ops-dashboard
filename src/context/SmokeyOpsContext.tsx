@@ -2569,6 +2569,8 @@ const deriveQueuesFromRawOrders = (rawOrders: any[]) => {
         address,
         total_amount: totalAmount,
         delivery_fee: deliveryFee,
+        base_delivery_fee: Number(o.base_delivery_fee) || 0,
+        delivery_zone: o.delivery_zone || null,
         scheduled_delivery_at: effectiveSched,
         payment_status: 'paid',
         order_status: schedStatus,
@@ -3609,8 +3611,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     setRiders(prev => {
       let changed = false
-      const ledger = readLocalCache<Record<string, CompactRiderTrip>>('smokey_live_cache_v4_rider_trip_ledger') ||
-                     readAppSettingCache<Record<string, CompactRiderTrip>>('rider_trip_ledger', {}) || {}
+      const appSettingLedger = readAppSettingCache<Record<string, CompactRiderTrip>>('rider_trip_ledger', {})
+      const ledger = Object.keys(appSettingLedger).length > 0
+        ? appSettingLedger
+        : (readLocalCache<Record<string, CompactRiderTrip>>('smokey_live_cache_v4_rider_trip_ledger') || {})
 
       // Build unified map of trips by canonical ref
       const mergedTripsByRef = new Map<string, {
@@ -3895,6 +3899,9 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         raw_items: Array.isArray(orderData.order_items) ? orderData.order_items : [],
         total_amount: Number(orderData.total || orderData.total_amount) || 0,
         delivery_fee: Number(orderData.delivery_fee) || 0,
+        base_delivery_fee: Number(orderData.base_delivery_fee) || 0,
+        delivery_zone: orderData.delivery_zone || null,
+        is_free_delivery_promo: isFreeDeliveryPromoOrder(orderData),
         payment_status: orderData.status === 'processing' ? 'paid' : (orderData.payment_status || 'paid'),
         payment_method: orderData.payment_method || 'bank_transfer',
         fulfillment_status: 'in_intake',
@@ -3924,6 +3931,9 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           items: Array.isArray(orderData.order_items) ? orderData.order_items : [],
           total_amount: Number(orderData.total || orderData.total_amount) || 0,
           delivery_fee: Number(orderData.delivery_fee) || 0,
+          base_delivery_fee: Number(orderData.base_delivery_fee) || 0,
+          delivery_zone: orderData.delivery_zone || null,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(orderData),
           delivery_mode: 'instant',
           payment_status: 'paid',
           order_status: 'ready_for_fulfillment',
@@ -4022,20 +4032,57 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [])
 
-  const updateRiderTripLedger = useCallback((trip: CompactRiderTrip) => {
+  const updateRiderTripLedger = useCallback((trip: CompactRiderTrip, options?: { syncRemote?: boolean }) => {
     if (!trip || !trip.order_ref) return
     const canonicalRef = getCanonicalOrderRef(trip.order_ref)
     if (!canonicalRef) return
     const current = readAppSettingCache<Record<string, CompactRiderTrip>>('rider_trip_ledger', {})
+    const existing = current[canonicalRef] || ({} as Partial<CompactRiderTrip>)
+
+    const nextBaseFee = Number(trip.base_delivery_fee) > 0
+      ? Number(trip.base_delivery_fee)
+      : (Number(existing.base_delivery_fee) > 0 ? Number(existing.base_delivery_fee) : undefined)
+
+    const nextCustFee = trip.customer_delivery_fee !== undefined
+      ? Number(trip.customer_delivery_fee)
+      : existing.customer_delivery_fee
+
+    const nextZone = trip.delivery_zone !== undefined && trip.delivery_zone !== null
+      ? trip.delivery_zone
+      : existing.delivery_zone
+
+    let nextEffectiveFee = existing.delivery_fee
+    if (trip.delivery_fee !== undefined) {
+      const incomingFee = Number(trip.delivery_fee) || 0
+      if (nextBaseFee && nextBaseFee > 0) {
+        nextEffectiveFee = Math.max(incomingFee, nextBaseFee)
+      } else if (existing.base_delivery_fee && Number(existing.base_delivery_fee) > 0 && Number(existing.delivery_fee) > 0) {
+        nextEffectiveFee = Number(existing.delivery_fee)
+      } else if (incomingFee > 0) {
+        nextEffectiveFee = incomingFee
+      }
+    } else if (nextBaseFee && nextBaseFee > 0 && !(Number(existing.delivery_fee) > 0)) {
+      nextEffectiveFee = nextBaseFee
+    }
+
     const next = {
       ...current,
       [canonicalRef]: {
-        ...current[canonicalRef],
+        ...existing,
         ...trip,
-        order_ref: canonicalRef
+        order_ref: canonicalRef,
+        ...(nextEffectiveFee !== undefined ? { delivery_fee: nextEffectiveFee } : {}),
+        ...(nextBaseFee !== undefined ? { base_delivery_fee: nextBaseFee } : {}),
+        ...(nextCustFee !== undefined ? { customer_delivery_fee: nextCustFee } : {}),
+        ...(nextZone !== undefined ? { delivery_zone: nextZone } : {}),
       }
     }
-    persistAppSetting('rider_trip_ledger', next, true)
+
+    if (options?.syncRemote === false) {
+      writeLocalCache('smokey_app_setting_v4_rider_trip_ledger', next)
+    } else {
+      persistAppSetting('rider_trip_ledger', next, true)
+    }
   }, [])
 
   const broadcastOrderLifecycleUpdate = useCallback((payload: Record<string, any>) => {
@@ -4146,6 +4193,14 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     // 3. Update logisticsDeliveries (with dynamic ingestion if newly dispatched)
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => getCanonicalOrderRef(d) === ref)
+      const rawMatch = latestRawOrdersRef.current.find(r => getCanonicalOrderRef(r) === ref)
+      const resolvedZone = updated.delivery_zone ?? rawMatch?.delivery_zone ?? null
+      const resolvedBaseFee =
+        (Number(updated.base_delivery_fee) > 0 ? Number(updated.base_delivery_fee) : 0) ||
+        (Number(rawMatch?.base_delivery_fee) > 0 ? Number(rawMatch.base_delivery_fee) : 0)
+      const hasCustomerFee = updated.customer_delivery_fee !== undefined || updated.delivery_fee !== undefined || rawMatch?.delivery_fee !== undefined
+      const resolvedCustomerFee = Number(updated.customer_delivery_fee ?? updated.delivery_fee ?? rawMatch?.delivery_fee) || 0
+
       let delivStatus: LogisticsDelivery['status'] = 'pending'
       if (isDeliveredSignal) delivStatus = 'delivered'
       else if (isInTransitSignal && hasRider) delivStatus = 'in_transit'
@@ -4166,8 +4221,31 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const resolvedStatus: LogisticsDelivery['status'] = isIntentionalUnassign && !hasRider
               ? 'pending'
               : (getDeliveryStatusRank(delivStatus) >= getDeliveryStatusRank(d.status) ? delivStatus : d.status)
+
+            const effectiveBaseFee = resolvedBaseFee > 0 ? resolvedBaseFee : (Number(d.base_delivery_fee) || 0)
+            const effectiveCustFee = hasCustomerFee ? resolvedCustomerFee : (Number(d.customer_delivery_fee) || 0)
+            const effectiveZone = resolvedZone ?? d.delivery_zone ?? null
+            const feeSource = {
+              delivery_address: updated.delivery_address || updated.address || rawMatch?.delivery_address || d.address,
+              delivery_zone: effectiveZone,
+              delivery_fee: effectiveCustFee,
+              base_delivery_fee: effectiveBaseFee,
+              customer_delivery_fee: effectiveCustFee,
+            }
+            const shouldRecomputeFee =
+              effectiveBaseFee > 0 ||
+              (Number(d.base_delivery_fee) || 0) === 0 && effectiveCustFee > 0
+            const repairedRiderFee = shouldRecomputeFee
+              ? getEffectiveRiderDeliveryFee(feeSource)
+              : d.delivery_fee
+
             return {
               ...d,
+              delivery_fee: repairedRiderFee,
+              base_delivery_fee: effectiveBaseFee,
+              delivery_zone: effectiveZone,
+              customer_delivery_fee: effectiveCustFee,
+              is_free_delivery_promo: isFreeDeliveryPromoOrder(feeSource) || Boolean(d.is_free_delivery_promo && effectiveBaseFee === 0),
               status: resolvedStatus,
               rider_type: riderType || d.rider_type,
               assigned_rider: resolvedRider,
@@ -4196,7 +4274,17 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         hasRider ||
         isDeliveredSignal
 
-      const isStorePickup = isStorePickupOrder(updated)
+      const mergedForNew = {
+        ...rawMatch,
+        ...updated,
+        delivery_address: updated.delivery_address || updated.address || rawMatch?.delivery_address || 'Lagos Delivery',
+        delivery_zone: resolvedZone,
+        delivery_fee: resolvedCustomerFee,
+        base_delivery_fee: resolvedBaseFee,
+        customer_delivery_fee: resolvedCustomerFee,
+      }
+
+      const isStorePickup = isStorePickupOrder(mergedForNew)
 
       if (isDispatchReady && !isStorePickup) {
         const numericId = extractNumericOrderId(ref, Math.floor(Math.random() * 90000 + 10000))
@@ -4205,28 +4293,28 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           delivery_ref: `DEL-${numericId}`,
           order_id: numericId,
           order_ref: ref,
-          customer_name: updated.customer_name || 'Customer',
-          phone: updated.customer_phone || updated.phone || 'N/A',
-          address: updated.delivery_address || updated.address || 'Lagos Delivery',
-          total_amount: Number(updated.total || updated.total_amount) || 0,
-          delivery_fee: getEffectiveRiderDeliveryFee(updated),
-          base_delivery_fee: Number(updated.base_delivery_fee) || 0,
-          delivery_zone: updated.delivery_zone || null,
-          customer_delivery_fee: Number(updated.delivery_fee) || 0,
-          is_free_delivery_promo: isFreeDeliveryPromoOrder(updated),
+          customer_name: updated.customer_name || rawMatch?.customer_name || 'Customer',
+          phone: updated.customer_phone || updated.phone || rawMatch?.customer_phone || 'N/A',
+          address: mergedForNew.delivery_address,
+          total_amount: Number(updated.total || updated.total_amount || rawMatch?.total) || 0,
+          delivery_fee: getEffectiveRiderDeliveryFee(mergedForNew),
+          base_delivery_fee: resolvedBaseFee,
+          delivery_zone: resolvedZone,
+          customer_delivery_fee: resolvedCustomerFee,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(mergedForNew),
           booked_fee: updated.booked_fee ?? null,
           rider_type: riderType,
           assigned_rider: riderName,
           assigned_rider_id: updated.assigned_rider_id ?? updated.rider_id,
           third_party_provider: updated.third_party_provider || null,
           status: delivStatus,
-          dispatch_date: (updated.created_at || new Date().toISOString()).split('T')[0],
+          dispatch_date: (updated.created_at || rawMatch?.created_at || new Date().toISOString()).split('T')[0],
           pickup_at: updated.pickup_at || null,
           delivered_at: updated.delivered_at || null,
           fee_evidence_path: updated.fee_evidence_path || null,
           fee_verify_status: updated.fee_verify_status || (riderType === 'third_party' ? 'pending' : 'none'),
-          items_summary: resolveOrderItemsSummary(updated),
-          notes: updated.notes
+          items_summary: resolveOrderItemsSummary(mergedForNew),
+          notes: updated.notes ?? rawMatch?.notes
         }
         const next = deduplicateByOrderRef([newDelivery, ...prev])
         writeLocalCache('smokey_live_cache_v4_logistics_deliveries', next)
@@ -9309,7 +9397,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       customer_phone: order.phone,
       delivery_address: order.address,
       total: order.total_amount,
-      delivery_fee: order.delivery_fee,
+      delivery_fee: Number(order.delivery_fee) || 0,
+      base_delivery_fee: Number(order.base_delivery_fee) || 0,
+      customer_delivery_fee: Number(order.delivery_fee) || 0,
+      delivery_zone: order.delivery_zone || null,
       items_summary: order.items_summary
     })
     setWebsiteOrders(prev => {
@@ -9491,12 +9582,35 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return false
     }
 
+    const assignFeeSource = assignRes.order ? {
+      delivery_address: assignRes.order.delivery_address,
+      delivery_zone: assignRes.order.delivery_zone ?? null,
+      delivery_fee: Number(assignRes.order.delivery_fee) || 0,
+      base_delivery_fee: Number(assignRes.order.base_delivery_fee) || 0,
+      customer_delivery_fee: Number(assignRes.order.delivery_fee) || 0,
+    } : {
+      delivery_address: targetDel?.address || fallbackWebOrder?.address || fallbackPkgOrder?.address,
+      delivery_zone: targetDel?.delivery_zone ?? fallbackWebOrder?.delivery_zone ?? fallbackPkgOrder?.delivery_zone ?? null,
+      delivery_fee: targetDel ? (targetDel.customer_delivery_fee ?? 0) : (Number((fallbackWebOrder || fallbackPkgOrder)?.delivery_fee) || 0),
+      base_delivery_fee: Number((targetDel || fallbackWebOrder || fallbackPkgOrder)?.base_delivery_fee) || 0,
+      customer_delivery_fee: targetDel ? (targetDel.customer_delivery_fee ?? 0) : (Number((fallbackWebOrder || fallbackPkgOrder)?.delivery_fee) || 0),
+    }
+    const resolvedEffectiveFee = getEffectiveRiderDeliveryFee(assignFeeSource)
+    const resolvedBaseFee = Number(assignFeeSource.base_delivery_fee) || resolvedEffectiveFee
+    const resolvedCustomerFee = Number(assignFeeSource.delivery_fee) || 0
+    const resolvedZone = assignFeeSource.delivery_zone || null
+
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => d.id === deliveryId || getCanonicalOrderRef(d) === canonicalRef)
       let next: LogisticsDelivery[]
       if (exists) {
         next = prev.map(d => (d.id === deliveryId || getCanonicalOrderRef(d) === canonicalRef) ? {
           ...d,
+          delivery_fee: resolvedEffectiveFee,
+          base_delivery_fee: resolvedBaseFee,
+          delivery_zone: resolvedZone,
+          customer_delivery_fee: resolvedCustomerFee,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(assignFeeSource),
           rider_type: riderType,
           assigned_rider: cleanRiderName,
           assigned_rider_id: numericRiderId,
@@ -9513,15 +9627,15 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           delivery_ref: `DEL-${numericOrderId}`,
           order_id: numericOrderId,
           order_ref: canonicalRef,
-          customer_name: fallbackWebOrder?.customer_name || fallbackPkgOrder?.customer_name || 'Storefront Customer',
-          phone: fallbackWebOrder?.phone || fallbackPkgOrder?.phone || 'N/A',
-          address: fallbackWebOrder?.address || fallbackPkgOrder?.address || 'Lagos Delivery',
-          total_amount: fallbackWebOrder?.total_amount || fallbackPkgOrder?.total_amount || 0,
-          delivery_fee: getEffectiveRiderDeliveryFee(fallbackWebOrder || fallbackPkgOrder),
-          base_delivery_fee: Number((fallbackWebOrder || fallbackPkgOrder)?.base_delivery_fee) || 0,
-          delivery_zone: (fallbackWebOrder || fallbackPkgOrder)?.delivery_zone || null,
-          customer_delivery_fee: Number((fallbackWebOrder || fallbackPkgOrder)?.delivery_fee) || 0,
-          is_free_delivery_promo: isFreeDeliveryPromoOrder(fallbackWebOrder || fallbackPkgOrder),
+          customer_name: fallbackWebOrder?.customer_name || fallbackPkgOrder?.customer_name || assignRes.order?.customer_name || 'Storefront Customer',
+          phone: fallbackWebOrder?.phone || fallbackPkgOrder?.phone || assignRes.order?.customer_phone || 'N/A',
+          address: fallbackWebOrder?.address || fallbackPkgOrder?.address || assignRes.order?.delivery_address || 'Lagos Delivery',
+          total_amount: fallbackWebOrder?.total_amount || fallbackPkgOrder?.total_amount || Number(assignRes.order?.total) || 0,
+          delivery_fee: resolvedEffectiveFee,
+          base_delivery_fee: resolvedBaseFee,
+          delivery_zone: resolvedZone,
+          customer_delivery_fee: resolvedCustomerFee,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(assignFeeSource),
           booked_fee: bookedFee || null,
           rider_type: riderType,
           assigned_rider: cleanRiderName,
@@ -9533,7 +9647,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           delivered_at: null,
           fee_evidence_path: feeEvidencePath || null,
           fee_verify_status: riderType === 'third_party' ? 'pending' : 'none',
-          items_summary: fallbackWebOrder?.items_summary || fallbackPkgOrder?.items_summary || resolveOrderItemsSummary(fallbackWebOrder || fallbackPkgOrder || {})
+          items_summary: fallbackWebOrder?.items_summary || fallbackPkgOrder?.items_summary || resolveOrderItemsSummary(assignRes.order || fallbackWebOrder || fallbackPkgOrder || {})
         }
         next = [synthesized, ...prev]
       }
@@ -9559,15 +9673,15 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         delivery_ref: `DEL-${numericOrderId}`,
         order_id: numericOrderId,
         order_ref: canonicalRef,
-        customer_name: targetDel?.customer_name || fallbackWebOrder?.customer_name || fallbackPkgOrder?.customer_name || 'Storefront Customer',
-        phone: targetDel?.phone || fallbackWebOrder?.phone || fallbackPkgOrder?.phone || 'N/A',
-        address: targetDel?.address || fallbackWebOrder?.address || fallbackPkgOrder?.address || 'Lagos Delivery',
-        total_amount: targetDel?.total_amount || fallbackWebOrder?.total_amount || fallbackPkgOrder?.total_amount || 0,
-        delivery_fee: getEffectiveRiderDeliveryFee(targetDel || fallbackWebOrder || fallbackPkgOrder),
-        base_delivery_fee: Number((targetDel || fallbackWebOrder || fallbackPkgOrder)?.base_delivery_fee) || 0,
-        delivery_zone: (targetDel || fallbackWebOrder || fallbackPkgOrder)?.delivery_zone || null,
-        customer_delivery_fee: Number(targetDel?.customer_delivery_fee ?? (fallbackWebOrder || fallbackPkgOrder)?.delivery_fee) || 0,
-        is_free_delivery_promo: Boolean(targetDel?.is_free_delivery_promo || isFreeDeliveryPromoOrder(fallbackWebOrder || fallbackPkgOrder)),
+        customer_name: targetDel?.customer_name || fallbackWebOrder?.customer_name || fallbackPkgOrder?.customer_name || assignRes.order?.customer_name || 'Storefront Customer',
+        phone: targetDel?.phone || fallbackWebOrder?.phone || fallbackPkgOrder?.phone || assignRes.order?.customer_phone || 'N/A',
+        address: targetDel?.address || fallbackWebOrder?.address || fallbackPkgOrder?.address || assignRes.order?.delivery_address || 'Lagos Delivery',
+        total_amount: targetDel?.total_amount || fallbackWebOrder?.total_amount || fallbackPkgOrder?.total_amount || Number(assignRes.order?.total) || 0,
+        delivery_fee: resolvedEffectiveFee,
+        base_delivery_fee: resolvedBaseFee,
+        delivery_zone: resolvedZone,
+        customer_delivery_fee: resolvedCustomerFee,
+        is_free_delivery_promo: Boolean(targetDel?.is_free_delivery_promo || isFreeDeliveryPromoOrder(assignFeeSource)),
         booked_fee: bookedFee ?? targetDel?.booked_fee ?? null,
         rider_type: 'third_party',
         assigned_rider: cleanRiderName,
@@ -9613,12 +9727,15 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       order_ref: canonicalRef,
       rider_user_id: numericRiderId,
       rider_name: cleanRiderName,
-      customer_name: fallbackWebOrder?.customer_name || fallbackPkgOrder?.customer_name || targetDel?.customer_name || 'Customer',
-      address: fallbackWebOrder?.address || fallbackPkgOrder?.address || targetDel?.address || 'Lagos Delivery',
-      delivery_fee: getEffectiveRiderDeliveryFee(targetDel || fallbackWebOrder || fallbackPkgOrder),
+      customer_name: fallbackWebOrder?.customer_name || fallbackPkgOrder?.customer_name || targetDel?.customer_name || assignRes.order?.customer_name || 'Customer',
+      address: fallbackWebOrder?.address || fallbackPkgOrder?.address || targetDel?.address || assignRes.order?.delivery_address || 'Lagos Delivery',
+      delivery_fee: resolvedEffectiveFee,
+      base_delivery_fee: resolvedBaseFee,
+      customer_delivery_fee: resolvedCustomerFee,
+      delivery_zone: resolvedZone,
       status: 'assigned',
       dispatch_date: new Date().toISOString().split('T')[0]
-    })
+    }, { syncRemote: false })
     patchCachedRawOrder(canonicalRef, {
       delivery_status: 'Assigned',
       rider_name: cleanRiderName,
@@ -9632,6 +9749,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       packaging_status: "packaged",
       order_status: "packaged",
       delivery_status: "Assigned",
+      delivery_fee: resolvedCustomerFee,
+      base_delivery_fee: resolvedBaseFee,
+      customer_delivery_fee: resolvedCustomerFee,
+      delivery_zone: resolvedZone,
       rider_name: cleanRiderName,
       assigned_rider: cleanRiderName,
       rider_id: numericRiderId,
@@ -9844,18 +9965,46 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return false
     }
 
+    const collectFeeSource = collectResult.order ? {
+      delivery_address: collectResult.order.delivery_address,
+      delivery_zone: collectResult.order.delivery_zone ?? null,
+      delivery_fee: Number(collectResult.order.delivery_fee) || 0,
+      base_delivery_fee: Number(collectResult.order.base_delivery_fee) || 0,
+      customer_delivery_fee: Number(collectResult.order.delivery_fee) || 0,
+    } : {
+      delivery_address: delivery.address,
+      delivery_zone: delivery.delivery_zone ?? null,
+      delivery_fee: delivery.customer_delivery_fee ?? 0,
+      base_delivery_fee: delivery.base_delivery_fee ?? 0,
+      customer_delivery_fee: delivery.customer_delivery_fee ?? 0,
+    }
+    const collectEffectiveFee = getEffectiveRiderDeliveryFee(collectFeeSource)
+    const collectBaseFee = Number(collectFeeSource.base_delivery_fee) || collectEffectiveFee
+    const collectCustomerFee = Number(collectFeeSource.delivery_fee) || 0
+    const collectZone = collectFeeSource.delivery_zone || null
+
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => d.id === delivery.id || getCanonicalOrderRef(d) === canonicalRef)
       let next: LogisticsDelivery[]
       if (exists) {
         next = prev.map(d => (d.id === delivery.id || getCanonicalOrderRef(d) === canonicalRef) ? {
           ...d,
+          delivery_fee: collectEffectiveFee,
+          base_delivery_fee: collectBaseFee,
+          delivery_zone: collectZone,
+          customer_delivery_fee: collectCustomerFee,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(collectFeeSource),
           status: "in_transit" as const,
           pickup_at: nowTime
         } : d)
       } else {
         const inTransitDel: LogisticsDelivery = {
           ...delivery,
+          delivery_fee: collectEffectiveFee,
+          base_delivery_fee: collectBaseFee,
+          delivery_zone: collectZone,
+          customer_delivery_fee: collectCustomerFee,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(collectFeeSource),
           status: "in_transit",
           pickup_at: nowTime
         }
@@ -9872,9 +10021,13 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     })
     updateRiderTripLedger({
       order_ref: canonicalRef,
+      delivery_fee: collectEffectiveFee,
+      base_delivery_fee: collectBaseFee,
+      customer_delivery_fee: collectCustomerFee,
+      delivery_zone: collectZone,
       status: 'in_transit',
       pickup_at: nowTime
-    })
+    }, { syncRemote: false })
     patchCachedRawOrder(canonicalRef, {
       packaging_status: 'packaged',
       delivery_status: 'In Transit',
@@ -9888,6 +10041,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       packaging_status: "packaged",
       order_status: "packaged",
       delivery_status: "In Transit",
+      delivery_fee: collectCustomerFee,
+      base_delivery_fee: collectBaseFee,
+      customer_delivery_fee: collectCustomerFee,
+      delivery_zone: collectZone,
       rider_name: delivery.assigned_rider,
       assigned_rider: delivery.assigned_rider,
       assigned_rider_id: delivery.assigned_rider_id,
@@ -9926,18 +10083,46 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return false
     }
 
+    const acceptFeeSource = acceptResult.order ? {
+      delivery_address: acceptResult.order.delivery_address,
+      delivery_zone: acceptResult.order.delivery_zone ?? null,
+      delivery_fee: Number(acceptResult.order.delivery_fee) || 0,
+      base_delivery_fee: Number(acceptResult.order.base_delivery_fee) || 0,
+      customer_delivery_fee: Number(acceptResult.order.delivery_fee) || 0,
+    } : (delivery ? {
+      delivery_address: delivery.address,
+      delivery_zone: delivery.delivery_zone ?? null,
+      delivery_fee: delivery.customer_delivery_fee ?? 0,
+      base_delivery_fee: delivery.base_delivery_fee ?? 0,
+      customer_delivery_fee: delivery.customer_delivery_fee ?? 0,
+    } : null)
+    const acceptEffectiveFee = acceptFeeSource ? getEffectiveRiderDeliveryFee(acceptFeeSource) : undefined
+    const acceptBaseFee = acceptFeeSource ? (Number(acceptFeeSource.base_delivery_fee) || acceptEffectiveFee || 0) : undefined
+    const acceptCustomerFee = acceptFeeSource ? (Number(acceptFeeSource.delivery_fee) || 0) : undefined
+    const acceptZone = acceptFeeSource?.delivery_zone ?? undefined
+
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => (delivery && d.id === delivery.id) || getCanonicalOrderRef(d) === canonicalRef)
       let next: LogisticsDelivery[]
       if (exists) {
         next = prev.map(d => ((delivery && d.id === delivery.id) || getCanonicalOrderRef(d) === canonicalRef) ? {
           ...d,
+          ...(acceptEffectiveFee !== undefined ? { delivery_fee: acceptEffectiveFee } : {}),
+          ...(acceptBaseFee !== undefined ? { base_delivery_fee: acceptBaseFee } : {}),
+          ...(acceptZone !== undefined ? { delivery_zone: acceptZone } : {}),
+          ...(acceptCustomerFee !== undefined ? { customer_delivery_fee: acceptCustomerFee } : {}),
+          ...(acceptFeeSource ? { is_free_delivery_promo: isFreeDeliveryPromoOrder(acceptFeeSource) } : {}),
           status: "in_transit" as const,
           pickup_at: nowTime
         } : d)
       } else if (delivery) {
         const inTransitDel: LogisticsDelivery = {
           ...delivery,
+          ...(acceptEffectiveFee !== undefined ? { delivery_fee: acceptEffectiveFee } : {}),
+          ...(acceptBaseFee !== undefined ? { base_delivery_fee: acceptBaseFee } : {}),
+          ...(acceptZone !== undefined ? { delivery_zone: acceptZone } : {}),
+          ...(acceptCustomerFee !== undefined ? { customer_delivery_fee: acceptCustomerFee } : {}),
+          ...(acceptFeeSource ? { is_free_delivery_promo: isFreeDeliveryPromoOrder(acceptFeeSource) } : {}),
           status: "in_transit",
           pickup_at: nowTime
         }
@@ -9956,9 +10141,13 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     })
     updateRiderTripLedger({
       order_ref: canonicalRef,
+      ...(acceptEffectiveFee !== undefined ? { delivery_fee: acceptEffectiveFee } : {}),
+      ...(acceptBaseFee !== undefined ? { base_delivery_fee: acceptBaseFee } : {}),
+      ...(acceptCustomerFee !== undefined ? { customer_delivery_fee: acceptCustomerFee } : {}),
+      ...(acceptZone !== undefined ? { delivery_zone: acceptZone } : {}),
       status: 'in_transit',
       pickup_at: nowTime
-    })
+    }, { syncRemote: true })
     patchCachedRawOrder(canonicalRef, {
       packaging_status: 'packaged',
       delivery_status: 'In Transit',
@@ -9972,6 +10161,9 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         packaging_status: "packaged",
         order_status: "packaged",
         delivery_status: "In Transit",
+        ...(acceptCustomerFee !== undefined ? { delivery_fee: acceptCustomerFee, customer_delivery_fee: acceptCustomerFee } : {}),
+        ...(acceptBaseFee !== undefined ? { base_delivery_fee: acceptBaseFee } : {}),
+        ...(acceptZone !== undefined ? { delivery_zone: acceptZone } : {}),
         rider_name: delivery.assigned_rider,
         assigned_rider: delivery.assigned_rider,
         assigned_rider_id: delivery.assigned_rider_id,
@@ -10019,18 +10211,46 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return false
     }
 
+    const deliverFeeSource = deliverResult.order ? {
+      delivery_address: deliverResult.order.delivery_address,
+      delivery_zone: deliverResult.order.delivery_zone ?? null,
+      delivery_fee: Number(deliverResult.order.delivery_fee) || 0,
+      base_delivery_fee: Number(deliverResult.order.base_delivery_fee) || 0,
+      customer_delivery_fee: Number(deliverResult.order.delivery_fee) || 0,
+    } : {
+      delivery_address: delivery.address,
+      delivery_zone: delivery.delivery_zone ?? null,
+      delivery_fee: delivery.customer_delivery_fee ?? 0,
+      base_delivery_fee: delivery.base_delivery_fee ?? 0,
+      customer_delivery_fee: delivery.customer_delivery_fee ?? 0,
+    }
+    const deliverEffectiveFee = getEffectiveRiderDeliveryFee(deliverFeeSource)
+    const deliverBaseFee = Number(deliverFeeSource.base_delivery_fee) || deliverEffectiveFee
+    const deliverCustomerFee = Number(deliverFeeSource.delivery_fee) || 0
+    const deliverZone = deliverFeeSource.delivery_zone || null
+
     setLogisticsDeliveries(prev => {
       const exists = prev.some(d => d.id === delivery.id || getCanonicalOrderRef(d) === canonicalRef)
       let next: LogisticsDelivery[]
       if (exists) {
         next = prev.map(d => (d.id === delivery.id || getCanonicalOrderRef(d) === canonicalRef) ? {
           ...d,
+          delivery_fee: deliverEffectiveFee,
+          base_delivery_fee: deliverBaseFee,
+          delivery_zone: deliverZone,
+          customer_delivery_fee: deliverCustomerFee,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(deliverFeeSource),
           status: "delivered" as const,
           delivered_at: nowTime
         } : d)
       } else {
         const deliveredDel: LogisticsDelivery = {
           ...delivery,
+          delivery_fee: deliverEffectiveFee,
+          base_delivery_fee: deliverBaseFee,
+          delivery_zone: deliverZone,
+          customer_delivery_fee: deliverCustomerFee,
+          is_free_delivery_promo: isFreeDeliveryPromoOrder(deliverFeeSource),
           status: "delivered",
           delivered_at: nowTime
         }
@@ -10051,11 +10271,14 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       rider_name: delivery.assigned_rider || 'Rider',
       customer_name: delivery.customer_name,
       address: delivery.address,
-      delivery_fee: Number(delivery.delivery_fee) || 0,
+      delivery_fee: deliverEffectiveFee,
+      base_delivery_fee: deliverBaseFee,
+      customer_delivery_fee: deliverCustomerFee,
+      delivery_zone: deliverZone,
       status: 'delivered',
       delivered_at: nowTime,
       dispatch_date: delivery.dispatch_date || nowTime.split(' ')[0]
-    })
+    }, { syncRemote: false })
     patchCachedRawOrder(canonicalRef, {
       status: "delivered",
       packaging_status: "packaged",
@@ -10070,6 +10293,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       packaging_status: "packaged",
       order_status: "packaged",
       delivery_status: "Delivered",
+      delivery_fee: deliverCustomerFee,
+      base_delivery_fee: deliverBaseFee,
+      customer_delivery_fee: deliverCustomerFee,
+      delivery_zone: deliverZone,
       rider_name: delivery.assigned_rider,
       assigned_rider: delivery.assigned_rider,
       assigned_rider_id: delivery.assigned_rider_id,
@@ -10088,8 +10315,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     // Show confirmation toast for internal rider credit
     if (delivery.rider_type === 'internal' && (delivery.assigned_rider_id || delivery.assigned_rider)) {
-      const fee = delivery.delivery_fee
-      showToast(`Delivery confirmed — ₦${fee.toLocaleString()} credited to rider pending payout`, 'success')
+      showToast(`Delivery confirmed — ₦${deliverEffectiveFee.toLocaleString()} credited to rider pending payout`, 'success')
     } else {
       showToast(`Order #${canonicalRef} marked as delivered`, 'success')
     }
@@ -10156,7 +10382,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       status: 'pending',
       rider_name: 'Unassigned',
       rider_user_id: undefined
-    })
+    }, { syncRemote: false })
     patchCachedRawOrder(canonicalRef, {
       delivery_status: 'Pending',
       rider_name: null,
@@ -10273,7 +10499,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       status: 'pending',
       rider_name: 'Unassigned',
       rider_user_id: undefined
-    })
+    }, { syncRemote: false })
 
     // Patch cached raw order
     patchCachedRawOrder(canonicalRef, {
