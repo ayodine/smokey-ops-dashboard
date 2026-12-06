@@ -21,8 +21,10 @@ import { KitchenTasksPage } from '@/features/production/KitchenTasksPage'
 import { LogisticsBoardPage } from '@/features/logistics/LogisticsBoardPage'
 import { DeliverySchedulePage } from '@/features/logistics/DeliverySchedulePage'
 import { DeliveryTeamPage } from '@/features/logistics/DeliveryTeamPage'
+import { RiderAuditPage } from '@/features/logistics/RiderAuditPage'
 import { StorePickupPage } from '@/features/logistics/StorePickupPage'
 import { ThirdPartyLogisticsPage } from '@/features/logistics/ThirdPartyLogisticsPage'
+import { ExternalThirdPartyPage } from '@/features/logistics/ExternalThirdPartyPage'
 import { RiderDashboardPage } from '@/features/logistics/RiderDashboardPage'
 import { DeliveryZonesPage } from '@/features/logistics/DeliveryZonesPage'
 
@@ -34,6 +36,7 @@ import { WebsiteOrdersPage } from '@/features/sales/WebsiteOrdersPage'
 import { AbandonedCartsPage } from '@/features/sales/AbandonedCartsPage'
 import { PaymentsPage } from '@/features/sales/PaymentsPage'
 import { HomepageBannersPage } from '@/features/sales/HomepageBannersPage'
+import { PopupBannersPage } from '@/features/sales/PopupBannersPage'
 import { DiscountPromoCodesPage } from '@/features/promo/DiscountPromoCodesPage'
 import { OfferPromoPage } from '@/features/promo/OfferPromoPage'
 
@@ -76,6 +79,7 @@ export function App() {
                 <Route path="promo" element={<Navigate to="/promo/codes" replace />} />
                 <Route path="promo/codes" element={<DiscountPromoCodesPage />} />
                 <Route path="promo/banners" element={<HomepageBannersPage />} />
+                <Route path="promo/popups" element={<PopupBannersPage />} />
                 <Route path="promo/offers" element={<OfferPromoPage />} />
 
                 {/* 1. INVENTORY DOMAIN */}
@@ -98,10 +102,13 @@ export function App() {
                 <Route path="logistics/schedule" element={<DeliverySchedulePage />} />
                 <Route path="logistics/zones" element={<DeliveryZonesPage />} />
                 <Route path="logistics/riders" element={<DeliveryTeamPage />} />
+                <Route path="logistics/riders/audit" element={<RiderAuditPage />} />
+                <Route path="logistics/riders/:riderId/audit" element={<RiderAuditPage />} />
                 <Route path="logistics/rider-portal" element={<RiderDashboardPage />} />
                 <Route path="rider" element={<Navigate to="/logistics/rider-portal" replace />} />
                 <Route path="logistics/pickup" element={<StorePickupPage />} />
                 <Route path="logistics/third-party" element={<ThirdPartyLogisticsPage />} />
+                <Route path="logistics/external-third-party" element={<ExternalThirdPartyPage />} />
 
                 {/* 4. SUPER ADMIN & ACCOUNT MANAGEMENT */}
                 <Route path="accounts" element={<ManageAccountsPage />} />

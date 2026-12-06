@@ -1,8 +1,17 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo, useEffect, useCallback } from 'react'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { StorePickupOrder } from '@/lib/smokeyData'
+import { OrderQueries } from '@/services/orders/OrderQueries'
+import {
+  getStorePickupAuditDate,
+  mapAuthoritativeOrderToStorePickup,
+  mergeStorePickupOrders,
+  filterStorePickupsByDateRange,
+  computeStorePickupMetrics,
+} from '@/lib/storePickupMetrics'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
+import { OrderLocationBanner } from '@/components/ui/OrderLocationBanner'
 import { StatusBadge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { TableActionButton } from '@/components/ui/TableActionButton'
@@ -10,21 +19,35 @@ import { PageHeader } from '@/components/ui/PageHeader'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/Input'
 import { KumoTabs } from '@/components/ui/Tabs'
-import { Tooltip } from '@/components/ui/Tooltip'
+import { type DateRange } from '@/components/ui/DateRangePicker'
+import {
+  countMatchingOrderSearchRows,
+  useOrderSearchRedirect,
+  useSyncedOrderSearchParam,
+} from '@/hooks/useOrderSearchRedirect'
 import { formatNaira, formatDate } from '@/lib/utils'
+import { OrderAgeBadge, useNowTick } from '@/components/ui/OrderAgeBadge'
+import { CopyableText } from '@/components/ui/CopyableText'
+import { buildPickupReadyMessage, buildWhatsAppUrl } from '@/lib/whatsappTemplates'
 import { 
-  ShoppingBag, 
   CheckCircle2, 
   Clock, 
   Store, 
   UserCheck, 
   Phone,
-  Eye
+  Eye,
+  Wallet,
+  RefreshCw,
+  MessageCircle
 } from 'lucide-react'
 
 export const StorePickupPage: React.FC = () => {
-  const { storePickups, markPickupCollected, hasPermission, currentAccount } = useSmokeyOps()
+  const { storePickups, markPickupCollected, hasPermission } = useSmokeyOps()
   const [activeTab, setActiveTab] = useState<'all' | 'ready' | 'collected'>('all')
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
+  const [searchQuery, setSearchQuery] = useSyncedOrderSearchParam()
+  const [dbStorePickups, setDbStorePickups] = useState<StorePickupOrder[]>([])
+  const [isLoadingHistory, setIsLoadingHistory] = useState(false)
   const [isCollectModalOpen, setIsCollectModalOpen] = useState(false)
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false)
   const [selectedPickup, setSelectedPickup] = useState<StorePickupOrder | null>(null)
@@ -33,20 +56,68 @@ export const StorePickupPage: React.FC = () => {
   const [collectorPhone, setCollectorPhone] = useState('')
   const [handoverStaff, setHandoverStaff] = useState('')
   const [handoverError, setHandoverError] = useState('')
+  const nowMs = useNowTick(30_000)
+
+  const fetchHistoricalPickups = useCallback(async () => {
+    setIsLoadingHistory(true)
+    try {
+      const rawRows = await OrderQueries.getAllStorePickups()
+      const mapped = rawRows
+        .map(mapAuthoritativeOrderToStorePickup)
+        .filter((o): o is StorePickupOrder => o !== null)
+      setDbStorePickups(mapped)
+    } catch (err) {
+      console.warn('[StorePickupPage] Failed to fetch store pickup history:', err)
+    } finally {
+      setIsLoadingHistory(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void fetchHistoricalPickups()
+  }, [fetchHistoricalPickups])
 
   const handleOpenDetails = (p: StorePickupOrder) => {
     setSelectedDetailsPickup(p)
     setIsDetailsModalOpen(true)
   }
 
-  const totalPickups = storePickups.length
-  const readyCount = storePickups.filter(p => p.order_status === 'ready_for_pickup').length
-  const collectedCount = storePickups.filter(p => p.order_status === 'collected').length
+  const mergedPickups = useMemo(
+    () => mergeStorePickupOrders(dbStorePickups, storePickups),
+    [dbStorePickups, storePickups]
+  )
 
-  const filteredPickups = storePickups.filter(p => {
-    if (activeTab === 'ready') return p.order_status === 'ready_for_pickup'
-    if (activeTab === 'collected') return p.order_status === 'collected'
-    return true
+  const dateFilteredPickups = useMemo(
+    () => filterStorePickupsByDateRange(mergedPickups, dateRange),
+    [mergedPickups, dateRange]
+  )
+
+  const metrics = useMemo(
+    () => computeStorePickupMetrics(dateFilteredPickups, dateRange),
+    [dateFilteredPickups, dateRange]
+  )
+
+  const filteredPickups = useMemo(() => {
+    if (activeTab === 'ready') return dateFilteredPickups.filter(p => p.order_status === 'ready_for_pickup')
+    if (activeTab === 'collected') return dateFilteredPickups.filter(p => p.order_status === 'collected')
+    return dateFilteredPickups
+  }, [dateFilteredPickups, activeTab])
+
+  const visibleMatchCount = useMemo(
+    () => countMatchingOrderSearchRows(filteredPickups, searchQuery),
+    [filteredPickups, searchQuery]
+  )
+
+  const {
+    resolution: orderRedirectResolution,
+    dismiss: dismissOrderRedirect,
+  } = useOrderSearchRedirect({
+    currentPage: 'store_pickup',
+    searchQuery,
+    visibleMatchCount,
+    isDateFiltered: metrics.isFiltered,
+    currentTab: activeTab,
+    enabled: !isLoadingHistory,
   })
 
   const handleOpenCollect = (p: StorePickupOrder) => {
@@ -87,7 +158,16 @@ export const StorePickupPage: React.FC = () => {
     {
       key: 'order_ref',
       header: 'Order Ref',
-      accessor: (p) => <span className="font-medium text-xs text-kumo-strong font-sans">{p.order_ref}</span>,
+      accessor: (p) => (
+        <div className="space-y-1">
+          <CopyableText value={p.order_ref} label="Order Ref" className="font-medium text-xs text-kumo-strong font-sans" />
+          {p.order_status === 'ready_for_pickup' && (
+            <div>
+              <OrderAgeBadge timestamp={p.packaged_at} queue="store_pickup" nowMs={nowMs} />
+            </div>
+          )}
+        </div>
+      ),
       sortValue: (p) => p.order_ref,
     },
     {
@@ -97,7 +177,8 @@ export const StorePickupPage: React.FC = () => {
         <div>
           <div className="font-semibold text-kumo-strong font-sans">{p.customer_name}</div>
           <div className="text-xs text-kumo-subtle flex items-center gap-1 font-sans">
-            <Phone className="w-3 h-3" /> {p.phone}
+            <Phone className="w-3 h-3 shrink-0" />
+            <CopyableText value={p.phone} label="Phone" className="text-xs text-kumo-subtle" />
           </div>
           {p.order_status === 'collected' && (
             <div className="text-[11px] text-kumo-subtle font-sans mt-0.5 space-y-0.5">
@@ -126,7 +207,16 @@ export const StorePickupPage: React.FC = () => {
     {
       key: 'packaged_at',
       header: 'Ready Since',
-      accessor: (p) => <span className="text-xs text-kumo-subtle font-sans">{formatDate(p.packaged_at)}</span>,
+      accessor: (p) => (
+        <div className="font-sans">
+          <div className="text-xs text-kumo-subtle">{formatDate(p.packaged_at)}</div>
+          {p.order_status === 'collected' && p.collected_at && (
+            <div className="text-[10.5px] text-kumo-subtle/80 mt-0.5">
+              Collected: {formatDate(p.collected_at)}
+            </div>
+          )}
+        </div>
+      ),
       sortValue: (p) => p.packaged_at,
     },
     {
@@ -151,30 +241,49 @@ export const StorePickupPage: React.FC = () => {
     {
       key: 'actions',
       header: 'Action',
-      defaultWidth: 160,
-      accessor: (p) => (
-        <div onClick={e => e.stopPropagation()} className="shrink-0 flex items-center gap-1.5">
-          {p.order_status === 'ready_for_pickup' && hasPermission('perm_pickup_edit') ? (
-            <TableActionButton
-              variant="primary"
-              icon={<UserCheck />}
-              iconStrokeWidth={2}
-              onClick={() => handleOpenCollect(p)}
-            >
-              Hand Over
-            </TableActionButton>
-          ) : (
-            <TableActionButton
-              variant="secondary"
-              icon={<Eye />}
-              iconStrokeWidth={2}
-              onClick={() => handleOpenDetails(p)}
-            >
-              View Details
-            </TableActionButton>
-          )}
-        </div>
-      ),
+      defaultWidth: 200,
+      accessor: (p) => {
+        const waUrl =
+          p.order_status === 'ready_for_pickup'
+            ? buildWhatsAppUrl(p.phone, buildPickupReadyMessage({ customerName: p.customer_name, orderRef: p.order_ref }))
+            : null
+        return (
+          <div onClick={e => e.stopPropagation()} className="shrink-0 flex items-center gap-1.5">
+            {p.order_status === 'ready_for_pickup' && hasPermission('perm_pickup_edit') ? (
+              <>
+                <TableActionButton
+                  variant="primary"
+                  icon={<UserCheck />}
+                  iconStrokeWidth={2}
+                  onClick={() => handleOpenCollect(p)}
+                >
+                  Hand Over
+                </TableActionButton>
+                {waUrl && (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Send WhatsApp pickup-ready notice"
+                    className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-lg border border-kumo-line bg-kumo-surface hover:bg-kumo-control text-kumo-subtle hover:text-emerald-600 dark:hover:text-emerald-400 shadow-2xs transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </>
+            ) : (
+              <TableActionButton
+                variant="secondary"
+                icon={<Eye />}
+                iconStrokeWidth={2}
+                onClick={() => handleOpenDetails(p)}
+              >
+                View Details
+              </TableActionButton>
+            )}
+          </div>
+        )
+      },
     },
   ]
 
@@ -182,28 +291,51 @@ export const StorePickupPage: React.FC = () => {
     <div className="space-y-6 font-sans">
       <PageHeader
         title="Store Pickup Orders"
-        subtitle="Manage customers collecting meals directly at the pickup counter."
+        subtitle="Manage customers collecting meals directly at the pickup counter and audit daily counter handovers."
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => void fetchHistoricalPickups()}
+            disabled={isLoadingHistory}
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${isLoadingHistory ? 'animate-spin' : ''}`} />}
+          >
+            {isLoadingHistory ? 'Refreshing...' : 'Refresh'}
+          </Button>
+        }
       />
 
-      {/* KPI Stat Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+      {/* Reactive KPI Stat Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <MetricCard
           title="Total Pickups"
-          value={totalPickups}
-          description="Walk-in counter collections"
+          value={metrics.totalPickups}
+          description={metrics.isFiltered ? `Counter orders • ${metrics.periodLabel}` : 'All counter pickup orders'}
           icon={<Store className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'all'}
+          onClick={() => setActiveTab('all')}
         />
         <MetricCard
           title="Ready for Pickup"
-          value={readyCount}
-          description="Waiting pickup"
+          value={metrics.readyCount}
+          description={metrics.isFiltered ? `Waiting pickup • ${metrics.periodLabel}` : 'Currently waiting at counter'}
           icon={<Clock className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'ready'}
+          onClick={() => setActiveTab('ready')}
         />
         <MetricCard
-          title="Collected Today"
-          value={collectedCount}
-          description="Handed over to customer"
+          title={metrics.collectedCardTitle}
+          value={metrics.collectedCount}
+          description={`${metrics.collectionRate}% collection rate • ${metrics.periodLabel}`}
           icon={<CheckCircle2 className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'collected'}
+          onClick={() => setActiveTab('collected')}
+        />
+        <MetricCard
+          title="Pickup Order Value"
+          value={formatNaira(metrics.totalValue)}
+          description={`${formatNaira(metrics.collectedValue)} collected • ${formatNaira(metrics.pendingValue)} pending`}
+          icon={<Wallet className="w-4 h-4 text-zinc-500" />}
         />
       </div>
 
@@ -213,23 +345,48 @@ export const StorePickupPage: React.FC = () => {
           activeTab={activeTab}
           onChange={(val: string) => setActiveTab(val as any)}
           tabs={[
-            { id: 'all', label: 'All Pickups', badge: totalPickups },
-            { id: 'ready', label: 'Ready for Pickup', badge: readyCount },
-            { id: 'collected', label: 'Collected', badge: collectedCount },
+            { id: 'all', label: 'All Pickups', badge: metrics.totalPickups },
+            { id: 'ready', label: 'Ready for Pickup', badge: metrics.readyCount },
+            { id: 'collected', label: 'Collected', badge: metrics.collectedCount },
           ]}
         />
       </div>
 
+      {/* Smart Cross-Page & Same-Page Order Location Hint */}
+      <OrderLocationBanner
+        resolution={orderRedirectResolution}
+        onDismiss={dismissOrderRedirect}
+        onSamePageAction={(res) => {
+          if (res.samePageHint === 'clear_date_filter') {
+            setDateRange({ start: null, end: null, presetKey: 'all' })
+          } else {
+            setActiveTab('all')
+          }
+        }}
+      />
+
       {/* Table */}
       <DataTable
+        tableId="store_pickups_table"
         data={filteredPickups}
         columns={columns}
         searchable={true}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
         searchPlaceholder="Search pickup customer or order ref..."
         title="Pickup Order"
         exportFilename="smokey-storefront-pickups"
+        dateRange={dateRange}
+        onDateRangeChange={setDateRange}
+        externalDateFilter={true}
+        dateField={getStorePickupAuditDate}
+        isLoading={isLoadingHistory && mergedPickups.length === 0}
         onRowClick={(p) => handleOpenDetails(p)}
-        emptyMessage="Store pickup orders ready for customer collection will appear here."
+        emptyMessage={
+          metrics.isFiltered
+            ? `No store pickup orders found for ${metrics.periodLabel}.`
+            : 'Store pickup orders ready for customer collection will appear here.'
+        }
       />
 
       {/* Collect Modal */}
@@ -393,6 +550,12 @@ export const StorePickupPage: React.FC = () => {
                   <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Kitchen Ready Since</span>
                   <span className="text-zinc-900 dark:text-zinc-100 font-medium">{formatDate(selectedDetailsPickup.packaged_at)}</span>
                 </div>
+                {selectedDetailsPickup.collected_at && (
+                  <div className="flex items-start text-[13px]">
+                    <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Collected At</span>
+                    <span className="text-zinc-900 dark:text-zinc-100 font-medium">{formatDate(selectedDetailsPickup.collected_at)}</span>
+                  </div>
+                )}
                 {selectedDetailsPickup.collected_by && (
                   <div className="flex items-start text-[13px]">
                     <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Collected By</span>

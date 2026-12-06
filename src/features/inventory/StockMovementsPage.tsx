@@ -9,6 +9,7 @@ import { Dialog } from '@/components/ui/Dialog'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { KumoTabs } from '@/components/ui/KumoTabs'
 import { type DateRange, isWithinDateRange } from '@/components/ui/DateRangePicker'
+import { formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { formatNaira, formatQuantity, formatDate } from '@/lib/utils'
 import { 
   ArrowUpRight, 
@@ -52,7 +53,9 @@ export const StockMovementsPage: React.FC = () => {
   const canManageMovements = hasPermission('perm_movements_edit')
   const [activeTab, setActiveTab] = useState<'all' | 'raw' | 'packaging' | 'sales' | 'transfers'>('all')
   const [actionFilter, setActionFilter] = useState<string>('all')
-  const [dateRange, setDateRange] = useState<DateRange | null>(null)
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
 
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false)
   const [selectedMovement, setSelectedMovement] = useState<UnifiedStockMovement | null>(null)
@@ -118,35 +121,34 @@ export const StockMovementsPage: React.FC = () => {
     )
   }, [rawMovements, salesMovements])
 
-  // 2. Active Tab & Action Category Filtering
+  // 2. Date-filtered base + Active Tab & Action Category Filtering
+  const dateFilteredAllMovements = useMemo(() => {
+    if (!isDateFiltered) return unifiedMovements
+    return unifiedMovements.filter(m => isWithinDateRange(m.created_at, dateRange))
+  }, [unifiedMovements, dateRange, isDateFiltered])
+
   const movementsByTab = useMemo(() => {
-    if (activeTab === 'all') return unifiedMovements
+    if (activeTab === 'all') return dateFilteredAllMovements
     if (activeTab === 'transfers') return []
-    return unifiedMovements.filter(m => m.category === activeTab)
-  }, [unifiedMovements, activeTab])
+    return dateFilteredAllMovements.filter(m => m.category === activeTab)
+  }, [dateFilteredAllMovements, activeTab])
 
   // Apply Action Filter if selected
   const filteredMovements = useMemo(() => {
-    let result = movementsByTab
-    if (actionFilter !== 'all') {
-      result = result.filter(m => m.movement_type === actionFilter)
-    }
-    if (dateRange) {
-      result = result.filter(m => isWithinDateRange(m.created_at, dateRange))
-    }
-    return result
-  }, [movementsByTab, actionFilter, dateRange])
+    if (actionFilter === 'all') return movementsByTab
+    return movementsByTab.filter(m => m.movement_type === actionFilter)
+  }, [movementsByTab, actionFilter])
 
   // Filter transfers by dateRange as well
   const filteredTransfers = useMemo(() => {
-    if (!dateRange) return interStationTransfers
+    if (!isDateFiltered) return interStationTransfers
     return interStationTransfers.filter(t => isWithinDateRange(t.created_at, dateRange))
-  }, [interStationTransfers, dateRange])
+  }, [interStationTransfers, dateRange, isDateFiltered])
 
-  // 3. Tab Badge Counts
-  const rawCount = useMemo(() => unifiedMovements.filter(m => m.category === 'raw').length, [unifiedMovements])
-  const packagingCount = useMemo(() => unifiedMovements.filter(m => m.category === 'packaging').length, [unifiedMovements])
-  const salesCount = useMemo(() => unifiedMovements.filter(m => m.category === 'sales').length, [unifiedMovements])
+  // 3. Date-Reactive Tab Badge Counts
+  const rawCount = useMemo(() => dateFilteredAllMovements.filter(m => m.category === 'raw').length, [dateFilteredAllMovements])
+  const packagingCount = useMemo(() => dateFilteredAllMovements.filter(m => m.category === 'packaging').length, [dateFilteredAllMovements])
+  const salesCount = useMemo(() => dateFilteredAllMovements.filter(m => m.category === 'sales').length, [dateFilteredAllMovements])
 
   // 4. Honest Dynamic KPI Metrics (Calculated for current view / date range)
   const activeScopedMovements = useMemo(() => {
@@ -337,30 +339,30 @@ export const StockMovementsPage: React.FC = () => {
         subtitle="Complete chronological audit trail across Central Store, Raw Materials, Packaging Bench, and Finished Kitchen Yield."
       />
 
-      {/* KPI Strip with honest live metrics and no hallucinated deltas */}
+      {/* KPI Strip with honest live metrics */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <MetricCard
           title="Ledger Audit Entries"
           value={totalMovementsCount}
-          description="Logged inventory movements"
+          description={`Logged inventory movements${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Activity className="w-4 h-4 text-primary" />}
         />
         <MetricCard
           title="Stock Inflow Added"
           value={totalInflowValue > 0 ? `+${formatNaira(totalInflowValue)}` : '₦0'}
-          description="Supplier receipts & batch yield"
+          description={`Supplier receipts & batch yield${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<ArrowDownLeft className="w-4 h-4 text-emerald-500" />}
         />
         <MetricCard
           title="Stock Outflow Deducted"
           value={totalOutflowValue > 0 ? `-${formatNaira(totalOutflowValue)}` : '₦0'}
-          description="Cooking use, packaging & orders"
+          description={`Cooking use, packaging & orders${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<ArrowUpRight className="w-4 h-4 text-rose-500" />}
         />
         <MetricCard
           title="Store Transfers Logged"
           value={`${totalTransfersCount} vouchers`}
-          description="Central Store ↔ Outlet benches"
+          description={`Central Store ↔ Outlet benches${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<ArrowRightLeft className="w-4 h-4 text-blue-600" />}
         />
       </div>
@@ -374,11 +376,11 @@ export const StockMovementsPage: React.FC = () => {
             setActionFilter('all')
           }}
           tabs={[
-            { id: 'all', label: 'All Movements', badge: unifiedMovements.length },
+            { id: 'all', label: 'All Movements', badge: dateFilteredAllMovements.length },
             { id: 'raw', label: 'Raw Ingredients', badge: rawCount },
             { id: 'packaging', label: 'Packaging Store', badge: packagingCount },
             { id: 'sales', label: 'Finished Goods & Yield', badge: salesCount },
-            { id: 'transfers', label: 'Store Transfers', badge: interStationTransfers.length },
+            { id: 'transfers', label: 'Store Transfers', badge: totalTransfersCount },
           ]}
         />
       </div>
@@ -386,6 +388,7 @@ export const StockMovementsPage: React.FC = () => {
       {/* DataTable */}
       {activeTab === 'transfers' ? (
         <DataTable
+          tableId="stock_movements_transfers"
           data={filteredTransfers}
           columns={transferColumns}
           searchable={true}
@@ -393,6 +396,8 @@ export const StockMovementsPage: React.FC = () => {
           title="Store Transfers Ledger"
           enableExport={canManageMovements}
           exportFilename={`smokey-store-transfers-${new Date().toISOString().slice(0, 10)}`}
+          dateRange={dateRange}
+          externalDateFilter={true}
           dateField={(t) => t.created_at}
           onDateRangeChange={setDateRange}
           onRowClick={(t) => {
@@ -402,6 +407,7 @@ export const StockMovementsPage: React.FC = () => {
         />
       ) : (
         <DataTable
+          tableId={`stock_movements_${activeTab}`}
           data={filteredMovements}
           columns={columns}
           searchable={true}
@@ -417,6 +423,8 @@ export const StockMovementsPage: React.FC = () => {
           }
           enableExport={canManageMovements}
           exportFilename={`smokey-stock-movements-${activeTab}-${new Date().toISOString().slice(0, 10)}`}
+          dateRange={dateRange}
+          externalDateFilter={true}
           dateField={(m) => m.created_at}
           onDateRangeChange={setDateRange}
           filterCategories={[

@@ -28,6 +28,7 @@ interface InteractiveTrendlineChartProps {
   metricLabel: string
   formatValue?: (val: number) => string
   getContextNote?: (val: number, index: number) => string
+  getPointLabel?: (index: number) => string
 }
 
 export const InteractiveTrendlineChart: React.FC<InteractiveTrendlineChartProps> = ({
@@ -39,7 +40,8 @@ export const InteractiveTrendlineChart: React.FC<InteractiveTrendlineChartProps>
   strokeColor,
   metricLabel,
   formatValue = (v) => v.toString(),
-  getContextNote
+  getContextNote,
+  getPointLabel,
 }) => {
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null)
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
@@ -125,7 +127,12 @@ export const InteractiveTrendlineChart: React.FC<InteractiveTrendlineChartProps>
   const isBelow = percentY <= 45
   const translateY = isBelow ? '14px' : 'calc(-100% - 12px)'
 
-  const timeLabel = activeIndex !== null ? `${activeIndex.toString().padStart(2, '0')}:00` : ''
+  const timeLabel =
+    activeIndex !== null
+      ? getPointLabel
+        ? getPointLabel(activeIndex)
+        : `${activeIndex.toString().padStart(2, '0')}:00`
+      : ''
   const displayVal = activeCoord ? formatValue(activeCoord.val) : ''
   const contextNote = activeCoord && getContextNote ? getContextNote(activeCoord.val, activeIndex!) : undefined
 

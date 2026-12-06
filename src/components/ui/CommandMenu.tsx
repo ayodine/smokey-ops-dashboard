@@ -19,23 +19,71 @@ import {
   Package,
   PlusCircle,
   ShieldCheck,
-  CheckCircle2,
   HelpCircle,
   LifeBuoy,
+  ShoppingCart,
+  CreditCard,
+  MapPin,
+  Tag,
+  Image,
+  History,
 } from 'lucide-react'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { supabase } from '@/lib/supabase'
 import { formatNaira } from '@/lib/utils'
 import { getCanonicalOrderRef } from '@/lib/orderCanonical'
+import { resolveOrderDestination } from '@/lib/orderLocationResolver'
+import type { AuthoritativeOrder } from '@/services/orders/OrderTypes'
 
 export interface CommandItem {
   id: string
   title: string
   subtitle?: string
-  category: 'Quick Actions' | 'Pages' | 'Inventory & SKUs' | 'Deliveries & Orders'
+  category: 'Recent' | 'Quick Actions' | 'Pages' | 'Inventory & SKUs' | 'Riders' | 'Deliveries & Orders'
   href: string
   icon: React.ComponentType<{ className?: string }>
   badge?: string
+}
+
+const RECENT_CMD_STORAGE_KEY = 'smokey_cmd_recent_v1'
+
+interface StoredRecentItem {
+  id: string
+  title: string
+  subtitle?: string
+  href: string
+  badge?: string
+}
+
+function readRecentCommandItems(): StoredRecentItem[] {
+  if (typeof window === 'undefined') return []
+  try {
+    const raw = localStorage.getItem(RECENT_CMD_STORAGE_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.slice(0, 5) : []
+  } catch {
+    return []
+  }
+}
+
+function saveRecentCommandItem(item: CommandItem): StoredRecentItem[] {
+  const nextEntry: StoredRecentItem = {
+    id: item.id,
+    title: item.title,
+    subtitle: item.subtitle,
+    href: item.href,
+    badge: item.badge,
+  }
+  const existing = readRecentCommandItems().filter(
+    r => r.href !== nextEntry.href && r.id !== nextEntry.id
+  )
+  const next = [nextEntry, ...existing].slice(0, 5)
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(RECENT_CMD_STORAGE_KEY, JSON.stringify(next))
+    } catch {}
+  }
+  return next
 }
 
 interface CommandMenuProps {
@@ -63,6 +111,7 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [backendOrderItems, setBackendOrderItems] = useState<CommandItem[]>([])
+  const [recentEntries, setRecentEntries] = useState<StoredRecentItem[]>(() => readRecentCommandItems())
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -72,6 +121,7 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
       setQuery('')
       setSelectedIndex(0)
       setBackendOrderItems([])
+      setRecentEntries(readRecentCommandItems())
       setTimeout(() => inputRef.current?.focus(), 50)
     }
   }, [isOpen])
@@ -88,22 +138,39 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
       try {
         const { data, error } = await supabase
           .from('orders')
-          .select('id, customer_name, customer_phone, total_amount, delivery_address, status, traffic_source')
+          .select(
+            'id, customer_name, customer_phone, total, delivery_address, delivery_zone, delivery_fee, base_delivery_fee, status, delivery_status, packaging_status, scheduled_delivery_date, rider_name, rider_type, third_party_provider, external_rider_status, channel, traffic_source, created_at, updated_at, notes'
+          )
           .is('deleted_at', null)
           .or(`customer_name.ilike.%${q}%,customer_phone.ilike.%${q}%,delivery_address.ilike.%${q}%,id.ilike.%${q}%`)
           .order('created_at', { ascending: false })
           .limit(10)
         const rawOrders = (!error && Array.isArray(data)) ? data : []
 
-        const items: CommandItem[] = rawOrders.map(raw => ({
-          id: `backend-order-${raw.id}`,
-          title: `Order #${raw.id}: ${raw.customer_name || 'Customer'}`,
-          subtitle: `${formatNaira(raw.total_amount || 0)} • ${raw.delivery_address || 'Lagos'} • ${raw.customer_phone || ''}`,
-          category: 'Deliveries & Orders' as const,
-          href: `/sales/orders?order=${encodeURIComponent(raw.id)}`,
-          icon: ShoppingBag,
-          badge: String(raw.status || 'CONFIRMED').toUpperCase(),
-        }))
+        const items: CommandItem[] = rawOrders.map((raw: any) => {
+          const authOrder: AuthoritativeOrder = {
+            ...raw,
+            id: getCanonicalOrderRef(raw) || String(raw.id),
+            total: Number(raw.total ?? 0),
+            delivery_fee: Number(raw.delivery_fee ?? 0),
+            delivery_address: raw.delivery_address || 'Lagos',
+          }
+          const resolved = resolveOrderDestination(authOrder, 'orders')
+          const ref = resolved.orderRef || authOrder.id
+          const isFallbackOrders = resolved.targetPage === 'orders'
+          const href = isFallbackOrders ? `/sales/orders?q=${encodeURIComponent(ref)}` : resolved.targetRoute
+          return {
+            id: `backend-order-${ref}`,
+            title: `Order #${ref}: ${raw.customer_name || 'Customer'}`,
+            subtitle: `${formatNaira(raw.total || 0)} • ${raw.delivery_address || 'Lagos'} • ${raw.customer_phone || ''}`,
+            category: 'Deliveries & Orders' as const,
+            href,
+            icon: ShoppingBag,
+            badge: isFallbackOrders
+              ? String(raw.status || 'CONFIRMED').toUpperCase()
+              : resolved.stageBadge,
+          }
+        })
         setBackendOrderItems(items)
       } catch (err) {
         console.warn('Backend order lookup error in CommandMenu:', err)
@@ -248,6 +315,14 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
         icon: Truck,
       },
       {
+        id: 'page-external-3pl',
+        title: 'External Third Party',
+        subtitle: "Customer's own dispatch rider handovers and delivery fee payouts",
+        category: 'Pages',
+        href: '/logistics/external-third-party',
+        icon: Truck,
+      },
+      {
         id: 'page-accounts',
         title: 'Staff Accounts & Access Controls',
         subtitle: 'Administrator management of roles, shift permissions, and KYC profiles',
@@ -262,6 +337,70 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
         category: 'Pages',
         href: '/offices',
         icon: Building2,
+      },
+      {
+        id: 'page-abandoned-carts',
+        title: 'Abandoned Carts',
+        subtitle: 'Checkout drop-offs, recoverable leads, and 1-click WhatsApp recovery',
+        category: 'Pages',
+        href: '/sales/abandoned-carts',
+        icon: ShoppingCart,
+      },
+      {
+        id: 'page-payments',
+        title: 'Payments & Transactions',
+        subtitle: 'Paystack settlement ledger, transaction references, and payment reconciliation',
+        category: 'Pages',
+        href: '/sales/payments',
+        icon: CreditCard,
+      },
+      {
+        id: 'page-delivery-zones',
+        title: 'Delivery Zones & Fees',
+        subtitle: 'Lagos delivery corridors, base zone fees, and surcharge pricing',
+        category: 'Pages',
+        href: '/logistics/zones',
+        icon: MapPin,
+      },
+      {
+        id: 'page-rider-audit',
+        title: 'Rider Audit & Payouts',
+        subtitle: 'Detailed per-rider trip history, earnings reconciliation, and settlement audit',
+        category: 'Pages',
+        href: '/logistics/riders/audit',
+        icon: Users,
+      },
+      {
+        id: 'page-promo-codes',
+        title: 'Discount & Promo Codes',
+        subtitle: 'Storefront promo codes, coupon rules, and redemption tracking',
+        category: 'Pages',
+        href: '/promo/codes',
+        icon: Tag,
+      },
+      {
+        id: 'page-homepage-banners',
+        title: 'Homepage Banners',
+        subtitle: 'Storefront hero slides, announcement campaigns, and banner media',
+        category: 'Pages',
+        href: '/promo/banners',
+        icon: Image,
+      },
+      {
+        id: 'page-popup-banners',
+        title: 'Pop-up & Ad Banners',
+        subtitle: 'Overlay flyers, heading sliders, inline product ads & campaign sequence',
+        category: 'Pages',
+        href: '/promo/popups',
+        icon: Sparkles,
+      },
+      {
+        id: 'page-offer-promo',
+        title: 'Offer & Promo',
+        subtitle: 'Special promotional bundles, free-delivery offers, and notification modals',
+        category: 'Pages',
+        href: '/promo/offers',
+        icon: Sparkles,
       },
       {
         id: 'page-support',
@@ -317,9 +456,9 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
       },
     ]
 
-    // 3. Real Inventory SKUs from live stock
+    // 3. Full Inventory SKUs from live stock (filtered cleanly before capping results)
     const skuItems: CommandItem[] = [
-      ...rawProducts.slice(0, 5).map(r => ({
+      ...rawProducts.map(r => ({
         id: `sku-raw-${r.id}`,
         title: r.name,
         subtitle: `${r.sku} • Raw Material • ${r.stock_qty} ${r.unit} on hand`,
@@ -328,7 +467,7 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
         icon: Boxes,
         badge: r.stock_qty <= (r.reorder_level || 10) ? 'Low Stock' : `${formatNaira(r.unit_cost)}/${r.unit}`,
       })),
-      ...packagingProducts.slice(0, 3).map(p => ({
+      ...packagingProducts.map(p => ({
         id: `sku-pkg-${p.id}`,
         title: p.name,
         subtitle: `${p.sku} • Packaging Material • ${p.stock_qty} ${p.unit} in store`,
@@ -337,7 +476,7 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
         icon: Package,
         badge: `${formatNaira(p.unit_cost)}`,
       })),
-      ...salesProducts.slice(0, 4).map(sp => ({
+      ...salesProducts.map(sp => ({
         id: `sku-sales-${sp.id}`,
         title: sp.name,
         subtitle: `${sp.sku} • Finished Product • ${sp.stock_qty} units ready`,
@@ -348,22 +487,84 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
       })),
     ]
 
-    // 4. Real Recent Orders from operational queue
-    const orderItems: CommandItem[] = websiteOrders.slice(0, 4).map(ord => ({
-      id: `order-live-${ord.id}`,
-      title: `Order #${ord.order_ref || ord.id}: ${ord.customer_name}`,
-      subtitle: `${formatNaira(ord.total_amount)} • ${ord.address || 'Lagos'} • ${ord.channel || 'Storefront'}`,
-      category: 'Deliveries & Orders' as const,
-      href: '/sales/orders',
-      icon: Truck,
-      badge: ord.fulfillment_status?.replace(/_/g, ' ').toUpperCase() || 'CONFIRMED',
+    // 4. In-House Riders for rapid rider audit lookup
+    const riderItems: CommandItem[] = riders.map(r => ({
+      id: `rider-${r.rider_user_id}`,
+      title: r.rider_name,
+      subtitle: `${r.phone || 'No phone'} • ${r.active_assignments || 0} active trips • Pending payout ${formatNaira(r.pending_payout || 0)}`,
+      category: 'Riders' as const,
+      href: `/logistics/riders/${encodeURIComponent(String(r.rider_user_id))}/audit`,
+      icon: Users,
+      badge: String(r.status || 'active').toUpperCase(),
     }))
 
-    // Strict RBAC: Exclude any pages, actions, or SKUs on routes not allowed for current role
-    return [...quickActions, ...pages, ...skuItems, ...orderItems].filter(item =>
-      isRouteAllowed(item.href, currentAccount)
+    // 5. Real Recent Orders routed directly to their live fulfillment stage
+    const orderItems: CommandItem[] = websiteOrders.map(ord => {
+      const ref = getCanonicalOrderRef(ord) || String(ord.id)
+      const pkgStatus =
+        ord.fulfillment_status === 'packaging'
+          ? 'in_packaging'
+          : ord.fulfillment_status === 'in_intake'
+          ? 'pending'
+          : 'packaged'
+      const delivStatus =
+        ord.fulfillment_status === 'in_transit'
+          ? 'in_transit'
+          : ord.fulfillment_status === 'delivered'
+          ? 'delivered'
+          : ''
+      const authOrder: AuthoritativeOrder = {
+        id: ref,
+        customer_name: ord.customer_name,
+        customer_phone: ord.phone,
+        delivery_address: ord.address || 'Lagos',
+        delivery_zone: ord.delivery_zone,
+        total: Number(ord.total_amount ?? 0),
+        delivery_fee: Number(ord.delivery_fee ?? 0),
+        base_delivery_fee: ord.base_delivery_fee,
+        status: ord.fulfillment_status === 'delivered' ? 'delivered' : ord.payment_status === 'refunded' ? 'refunded' : 'processing',
+        delivery_status: delivStatus,
+        packaging_status: pkgStatus,
+        channel: ord.channel,
+        created_at: ord.created_at,
+        scheduled_delivery_date: ord.scheduled_delivery_at,
+        rider_name: ord.rider_name,
+        rider_type: ord.rider_type ?? null,
+        external_rider_status: ord.external_rider_status ?? null,
+      }
+      const resolved = resolveOrderDestination(authOrder, 'orders')
+      const isFallbackOrders = resolved.targetPage === 'orders'
+      const href = isFallbackOrders ? `/sales/orders?q=${encodeURIComponent(ref)}` : resolved.targetRoute
+      return {
+        id: `order-live-${ref}`,
+        title: `Order #${ref}: ${ord.customer_name}`,
+        subtitle: `${formatNaira(ord.total_amount)} • ${ord.address || 'Lagos'} • ${ord.channel || 'Storefront'}`,
+        category: 'Deliveries & Orders' as const,
+        href,
+        icon: Truck,
+        badge: isFallbackOrders
+          ? ord.fulfillment_status?.replace(/_/g, ' ').toUpperCase() || 'CONFIRMED'
+          : resolved.stageBadge,
+      }
+    })
+
+    // 6. Recent Jumps when idle
+    const recentItems: CommandItem[] = recentEntries.map(r => ({
+      id: `recent-${r.id}`,
+      title: r.title,
+      subtitle: r.subtitle,
+      category: 'Recent' as const,
+      href: r.href,
+      icon: History,
+      badge: r.badge,
+    }))
+
+    // Strict RBAC: Exclude any items on routes not allowed for current role
+    return [...recentItems, ...quickActions, ...pages, ...skuItems, ...riderItems, ...orderItems].filter(item =>
+      isRouteAllowed(item.href.split('?')[0], currentAccount)
     )
   }, [
+    recentEntries,
     currentAccount,
     isRouteAllowed,
     rawProducts,
@@ -378,15 +579,34 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
     websiteOrders,
   ])
 
-  // Filter items matching query
+  // Filter items matching query and cap display count per category cleanly
   const filteredItems = useMemo(() => {
-    if (!query.trim()) return commandItems
     const q = query.toLowerCase().trim()
+    if (!q) {
+      const counts = new Map<string, number>()
+      return commandItems.filter(item => {
+        const limit =
+          item.category === 'Pages'
+            ? 8
+            : item.category === 'Quick Actions'
+            ? 5
+            : item.category === 'Recent'
+            ? 5
+            : 4
+        const prev = counts.get(item.category) || 0
+        if (prev >= limit) return false
+        counts.set(item.category, prev + 1)
+        return true
+      })
+    }
+
     const base = commandItems.filter(
       item =>
-        item.title.toLowerCase().includes(q) ||
-        (item.subtitle && item.subtitle.toLowerCase().includes(q)) ||
-        item.category.toLowerCase().includes(q)
+        item.category !== 'Recent' &&
+        (item.title.toLowerCase().includes(q) ||
+          (item.subtitle && item.subtitle.toLowerCase().includes(q)) ||
+          item.category.toLowerCase().includes(q) ||
+          (item.badge && item.badge.toLowerCase().includes(q)))
     )
     const existingOrderRefs = new Set(
       base
@@ -398,14 +618,23 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
     )
     const seenExtraRefs = new Set<string>()
     const extraOrders = backendOrderItems.filter(i => {
+      if (!isRouteAllowed(i.href.split('?')[0], currentAccount)) return false
       const match = i.title.match(/#([A-Z0-9-]+):/i)
       const ref = match ? getCanonicalOrderRef(match[1]) : i.id
       if (existingOrderRefs.has(ref) || seenExtraRefs.has(ref)) return false
       seenExtraRefs.add(ref)
       return true
     })
-    return [...base, ...extraOrders]
-  }, [query, commandItems, backendOrderItems])
+
+    const combined = [...base, ...extraOrders]
+    const counts = new Map<string, number>()
+    return combined.filter(item => {
+      const prev = counts.get(item.category) || 0
+      if (prev >= 6) return false
+      counts.set(item.category, prev + 1)
+      return true
+    })
+  }, [query, commandItems, backendOrderItems, isRouteAllowed, currentAccount])
 
   // Reset selectedIndex when filter changes
   useEffect(() => {
@@ -433,6 +662,7 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
 
   // Handle item selection
   const handleSelectItem = (item: CommandItem) => {
+    setRecentEntries(saveRecentCommandItem(item))
     onClose()
     navigate(item.href)
   }
@@ -451,10 +681,12 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
 
   // Group filtered items by category
   const categories: Array<CommandItem['category']> = [
+    'Recent',
     'Quick Actions',
+    'Deliveries & Orders',
+    'Riders',
     'Pages',
     'Inventory & SKUs',
-    'Deliveries & Orders',
   ]
 
   let runningIndex = 0
@@ -538,15 +770,15 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
                           onMouseEnter={() => setSelectedIndex(itemIdx)}
                           className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl cursor-pointer transition-colors ${
                             isSelected
-                              ? 'bg-primary/10 text-primary'
-                              : 'hover:bg-kumo-tint text-kumo-strong'
+                              ? 'bg-kumo-tint text-kumo-strong'
+                              : 'hover:bg-kumo-tint/60 text-kumo-strong'
                           }`}
                         >
                           <div className="flex items-center gap-3.5 min-w-0 flex-1">
                             <div
                               className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
                                 isSelected
-                                  ? 'bg-primary text-white shadow-xs'
+                                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 shadow-2xs'
                                   : 'bg-kumo-tint text-kumo-default border border-kumo-line/60'
                               }`}
                             >
@@ -567,9 +799,9 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
                           <div className="flex items-center gap-2.5 shrink-0 ml-3">
                             {item.badge && (
                               <span
-                                className={`px-2.5 py-0.5 text-[11px] font-semibold rounded-full border ${
+                                className={`px-2.5 py-0.5 text-[11px] font-medium rounded-full border ${
                                   isSelected
-                                    ? 'bg-primary/20 text-primary border-primary/30'
+                                    ? 'bg-kumo-base text-kumo-strong border-kumo-line'
                                     : 'bg-kumo-tint text-kumo-subtle border-kumo-line'
                                 }`}
                               >
@@ -579,7 +811,7 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
                             <ArrowRight
                               className={`w-4 h-4 transition-transform ${
                                 isSelected
-                                  ? 'opacity-100 translate-x-0 text-primary'
+                                  ? 'opacity-100 translate-x-0 text-kumo-strong'
                                   : 'opacity-0 -translate-x-1'
                               }`}
                             />

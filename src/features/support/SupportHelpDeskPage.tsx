@@ -719,6 +719,7 @@ export const SupportHelpDeskPage: React.FC = () => {
           data={tickets}
           columns={ticketColumns}
           keyExtractor={(t) => t.id}
+          dateField={(t) => t.createdAt}
           searchable={true}
           searchPlaceholder="Search tickets by ID, category, or summary..."
           searchFilter={(item, query) => {

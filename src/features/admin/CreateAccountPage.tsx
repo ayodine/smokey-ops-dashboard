@@ -1011,7 +1011,7 @@ export const CreateAccountPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Card 4: Delivery Fleet & Driver Details (conditional for rider) */}
+          {/* Card 4: Delivery Fleet & Rider Details (conditional for rider) */}
           {role === 'rider' && (
             <div className="border border-kumo-line rounded-2xl bg-kumo-base overflow-hidden shadow-xs">
               <div className="p-4 sm:p-5 border-b border-kumo-line bg-kumo-canvas/40 flex items-center justify-between">
@@ -1020,7 +1020,7 @@ export const CreateAccountPage: React.FC = () => {
                     <Bike className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="text-[16px] font-semibold text-kumo-strong">Delivery Fleet & Driver KYC</h3>
+                    <h3 className="text-[16px] font-semibold text-kumo-strong">Delivery Fleet &amp; Rider KYC</h3>
                     <p className="text-[13px] text-kumo-subtle">Motorcycle registration, route dispatch zone, and statutory driver licensing</p>
                   </div>
                 </div>

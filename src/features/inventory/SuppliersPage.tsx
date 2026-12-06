@@ -378,7 +378,6 @@ export const SuppliersPage: React.FC = () => {
         searchable={true}
         searchPlaceholder="Search vendor name, contact, category..."
         exportFilename={`smokey-suppliers-directory-${new Date().toISOString().slice(0, 10)}`}
-        enableDateFilter={false}
         filterCategories={[
           {
             name: 'Supply Category',

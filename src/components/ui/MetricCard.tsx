@@ -26,6 +26,7 @@ export interface MetricCardProps {
   noData?: boolean
   strokeColor?: string
   onClick?: () => void
+  isActive?: boolean
   isLocked?: boolean
   lockedMessage?: string
 }
@@ -84,6 +85,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   noData,
   strokeColor,
   onClick,
+  isActive = false,
   isLocked = false,
   lockedMessage,
 }) => {
@@ -266,12 +268,18 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   return (
     <div
       data-sentry-component="ChartCardStandard"
+      onClick={onClick}
       className={cn(
         'relative flex min-h-[124px] flex-col justify-between overflow-hidden rounded-lg bg-kumo-base ring ring-kumo-line transition-all p-3.5 shadow-2xs select-none',
         accentBorders[variant],
+        onClick && 'cursor-pointer hover:ring-zinc-300 dark:hover:ring-zinc-600 hover:bg-kumo-tint/30',
+        isActive && 'ring-1 ring-zinc-900/25 dark:ring-zinc-100/25 shadow-xs',
         className
       )}
     >
+      {isActive && (
+        <span className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-zinc-900 dark:bg-zinc-100" />
+      )}
       <div>
         {/* Title row */}
         <div className="flex items-center justify-between gap-2">

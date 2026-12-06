@@ -1257,6 +1257,7 @@ export const RawInventoryPage: React.FC = () => {
             searchable={true}
             searchPlaceholder="Filter by batch lot number or item..."
             title="Expiring Raw Materials & Batches"
+            dateField={(l) => l.expiry_date}
             exportFilename={`smokey-expiring-batches-${new Date().toISOString().slice(0, 10)}`}
           />
         )}
@@ -1268,6 +1269,7 @@ export const RawInventoryPage: React.FC = () => {
             searchable={true}
             searchPlaceholder="Search delivery ref or supplier..."
             title="Receipts & Supplier Deliveries"
+            dateField={(d) => d.date_received}
             exportFilename={`smokey-supplier-receipts-${new Date().toISOString().slice(0, 10)}`}
           />
         )}
@@ -1285,6 +1287,7 @@ export const RawInventoryPage: React.FC = () => {
               r.reason.toLowerCase().includes(q)
             }
             title="Production Material Requisitions"
+            dateField={(r) => r.requested_at}
             exportFilename={`smokey-material-requisitions-${new Date().toISOString().slice(0, 10)}`}
             onRowClick={(r) => handleOpenRequisitionModal(r)}
           />
@@ -1296,6 +1299,7 @@ export const RawInventoryPage: React.FC = () => {
             columns={escrowColumns}
             searchable={false}
             title="Stock Count Variances"
+            dateField={(v) => v.date}
             exportFilename={`smokey-stocktake-variances-${new Date().toISOString().slice(0, 10)}`}
           />
         )}

@@ -13,6 +13,9 @@ export const Breadcrumbs: React.FC = () => {
     if (rawPathnames[0] === 'offices' && rawPathnames[1] === 'edit' && idx === 2) {
       return false
     }
+    if (rawPathnames[0] === 'logistics' && rawPathnames[1] === 'riders' && rawPathnames[3] === 'audit' && idx === 2) {
+      return false
+    }
     return true
   })
 
@@ -31,10 +34,12 @@ export const Breadcrumbs: React.FC = () => {
     board: 'Dispatch board',
     schedule: 'Delivery schedule',
     riders: 'Delivery fleet & riders',
+    audit: 'Rider audit',
     'rider-portal': 'Rider portal',
     rider: 'Rider portal',
     pickup: 'Store pickup counter',
     'third-party': '3PL logistics & fees',
+    'external-third-party': 'External third party',
     products: 'Products & SKUs',
     procurement: 'Procurement (POs)',
     orders: 'Website orders',

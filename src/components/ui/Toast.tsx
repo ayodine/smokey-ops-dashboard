@@ -92,7 +92,7 @@ function resolveToastDetails(toast: ToastMessage): { title: string; message: str
     }
   }
 
-  if (rawMessage.toLowerCase().includes('driver onboarded') || rawMessage.toLowerCase().includes('rider')) {
+  if (rawMessage.toLowerCase().includes('rider onboarded') || rawMessage.toLowerCase().includes('rider')) {
     return {
       title: 'Rider Profile Saved',
       message: rawMessage

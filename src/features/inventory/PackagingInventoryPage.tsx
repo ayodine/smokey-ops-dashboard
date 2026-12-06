@@ -655,6 +655,7 @@ export const PackagingInventoryPage: React.FC = () => {
             searchable={true}
             searchPlaceholder="Search transfer ref, items, or actor..."
             title="Transfer Movement"
+            dateField={(t) => t.created_at}
             exportFilename="smokey-packaging-interstation-transfers"
           />
         )}

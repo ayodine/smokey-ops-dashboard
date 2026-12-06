@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { LogisticsDelivery } from '@/lib/smokeyData'
+import { isSubsidizedDeliveryPromoOrder } from '@/lib/orderCanonical'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { KumoTabs } from '@/components/ui/Tabs'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
@@ -9,6 +10,8 @@ import { Button } from '@/components/ui/Button'
 import { TableActionButton } from '@/components/ui/TableActionButton'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { Select } from '@/components/ui/Select'
+import { type DateRange, isWithinDateRange } from '@/components/ui/DateRangePicker'
+import { formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { formatNaira, cn } from '@/lib/utils'
 import { openImageSafe, downloadImage } from '@/lib/imageUtils'
 import { RiderDeliveryMobileCard } from './components/RiderDeliveryMobileCard'
@@ -40,6 +43,7 @@ export const RiderDashboardPage: React.FC = () => {
   const {
     riders,
     logisticsDeliveries,
+    refreshWebsiteOrders,
     markDelivered,
     acceptDelivery,
     declineDelivery,
@@ -63,6 +67,7 @@ export const RiderDashboardPage: React.FC = () => {
 
   // Active Tab: 'assigned' | 'in_transit' | 'delivered' | 'earnings'
   const [activeTab, setActiveTab] = useState<string>('assigned')
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards')
   const [dutyStatus, setDutyStatus] = useState<'available' | 'on_road' | 'offline'>('available')
@@ -80,13 +85,19 @@ export const RiderDashboardPage: React.FC = () => {
     }
   }
 
-  const handleRefresh = () => {
+  const handleRefresh = async () => {
     setIsRefreshing(true)
-    setTimeout(() => {
-      setIsRefreshing(false)
+    try {
+      await refreshWebsiteOrders(true)
       showToast('Rider operations data refreshed', 'info')
-    }, 450)
+    } finally {
+      setIsRefreshing(false)
+    }
   }
+
+  const getRiderTripDate = (d: LogisticsDelivery) => d.delivered_at || d.pickup_at || d.dispatch_date || ''
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
 
   // Filter deliveries belonging to this internal rider
   const riderDeliveries = useMemo(() => {
@@ -99,22 +110,36 @@ export const RiderDashboardPage: React.FC = () => {
     )
   }, [logisticsDeliveries, currentRider])
 
+  const dateScopedRiderDeliveries = useMemo(() => {
+    if (!isDateFiltered) return riderDeliveries
+    return riderDeliveries.filter(d => isWithinDateRange(getRiderTripDate(d), dateRange))
+  }, [riderDeliveries, dateRange, isDateFiltered])
+
   // Awaiting rider accept/decline action
   const assignedOrders = useMemo(() => {
-    return riderDeliveries.filter(d => d.status === 'assigned')
-  }, [riderDeliveries])
+    return dateScopedRiderDeliveries.filter(d => d.status === 'assigned')
+  }, [dateScopedRiderDeliveries])
 
   // Accepted trips currently on the road
   const inTransitOrders = useMemo(() => {
-    return riderDeliveries.filter(
+    return dateScopedRiderDeliveries.filter(
       d => d.status === 'in_transit' || d.status === 'out_for_delivery'
     )
-  }, [riderDeliveries])
+  }, [dateScopedRiderDeliveries])
 
   // Completed trips for this rider
   const completedOrders = useMemo(() => {
-    return riderDeliveries.filter(d => d.status === 'delivered')
-  }, [riderDeliveries])
+    return dateScopedRiderDeliveries.filter(d => d.status === 'delivered')
+  }, [dateScopedRiderDeliveries])
+
+  const allCompletedLifetimeCount = useMemo(
+    () => riderDeliveries.filter(d => d.status === 'delivered').length,
+    [riderDeliveries]
+  )
+  const allCompletedLifetimeFees = useMemo(
+    () => riderDeliveries.filter(d => d.status === 'delivered').reduce((sum, o) => sum + o.delivery_fee, 0),
+    [riderDeliveries]
+  )
 
   // Decline Dialog state
   const [declineTargetOrder, setDeclineTargetOrder] = useState<LogisticsDelivery | null>(null)
@@ -202,14 +227,20 @@ export const RiderDashboardPage: React.FC = () => {
     }] : []),
   ]
 
-  // Calculated metrics strictly derived from verified rider deliveries
+  // Calculated metrics: period-reactive when a date range is applied, otherwise matches DeliveryTeamPage 1:1
   const assignedFees = assignedOrders.reduce((sum, o) => sum + o.delivery_fee, 0)
   const inTransitFees = inTransitOrders.reduce((sum, o) => sum + o.delivery_fee, 0)
-  const totalCompletedTrips = completedOrders.length
-  const deliveredFeesTotal = completedOrders.reduce((sum, o) => sum + o.delivery_fee, 0)
-  const lifetimeEarned = deliveredFeesTotal
-  const paidTotalBalance = Math.min(currentRider?.paid_total ?? 0, lifetimeEarned)
-  const pendingPayoutBalance = Math.max(0, lifetimeEarned - paidTotalBalance)
+  const filteredDeliveredCount = completedOrders.length
+  const filteredDeliveredFees = completedOrders.reduce((sum, o) => sum + o.delivery_fee, 0)
+  const totalCompletedTrips = isDateFiltered
+    ? filteredDeliveredCount
+    : (currentRider?.total_completed ?? allCompletedLifetimeCount)
+  const deliveredFeesTotal = isDateFiltered
+    ? filteredDeliveredFees
+    : (currentRider?.lifetime_earnings ?? allCompletedLifetimeFees)
+  const lifetimeEarned = currentRider?.lifetime_earnings ?? allCompletedLifetimeFees
+  const paidTotalBalance = currentRider?.paid_total ?? 0
+  const pendingPayoutBalance = currentRider?.pending_payout ?? Math.max(0, lifetimeEarned - paidTotalBalance)
 
   // -----------------------------------------------------------------
   // TABLE COLUMNS: 1. ASSIGNED ORDERS (Strictly 6 columns per spec)
@@ -294,11 +325,18 @@ export const RiderDashboardPage: React.FC = () => {
     {
       key: 'delivery_fee',
       header: 'Trip Fee',
-      defaultWidth: 110,
+      defaultWidth: 130,
       accessor: (d) => (
-        <span className="font-semibold text-xs text-kumo-strong font-mono">
-          {formatNaira(d.delivery_fee)}
-        </span>
+        <div className="flex flex-col">
+          <span className="font-semibold text-xs text-kumo-strong font-mono">
+            {formatNaira(d.delivery_fee)}
+          </span>
+          {(d.is_free_delivery_promo || isSubsidizedDeliveryPromoOrder(d)) && (
+            <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+              Promo Covered (Cust: {formatNaira(d.customer_delivery_fee ?? 0)})
+            </span>
+          )}
+        </div>
       ),
       sortValue: (d) => d.delivery_fee,
     },
@@ -421,11 +459,18 @@ export const RiderDashboardPage: React.FC = () => {
     {
       key: 'delivery_fee',
       header: 'Trip Fee',
-      defaultWidth: 110,
+      defaultWidth: 130,
       accessor: (d) => (
-        <span className="font-semibold text-xs text-kumo-strong font-mono">
-          {formatNaira(d.delivery_fee)}
-        </span>
+        <div className="flex flex-col">
+          <span className="font-semibold text-xs text-kumo-strong font-mono">
+            {formatNaira(d.delivery_fee)}
+          </span>
+          {(d.is_free_delivery_promo || isSubsidizedDeliveryPromoOrder(d)) && (
+            <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+              Promo Covered (Cust: {formatNaira(d.customer_delivery_fee ?? 0)})
+            </span>
+          )}
+        </div>
       ),
       sortValue: (d) => d.delivery_fee,
     },
@@ -693,13 +738,13 @@ export const RiderDashboardPage: React.FC = () => {
             <MetricCard
               title="Awaiting Acceptance"
               value={`${assignedOrders.length} ${assignedOrders.length === 1 ? 'Trip' : 'Trips'}`}
-              description="Orders dispatched for your acceptance"
+              description={`Orders dispatched for acceptance${isDateFiltered ? ` • ${periodLabel}` : ''}`}
               icon={<Bike className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
               title="Available Trip Fees"
               value={formatNaira(assignedFees)}
-              description="Trip earnings upon completion"
+              description={`Trip earnings upon completion${isDateFiltered ? ` • ${periodLabel}` : ''}`}
               icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
@@ -723,13 +768,13 @@ export const RiderDashboardPage: React.FC = () => {
             <MetricCard
               title="In-Transit Active Trips"
               value={`${inTransitOrders.length} ${inTransitOrders.length === 1 ? 'Trip' : 'Trips'}`}
-              description="Currently accepted & on the road"
+              description={`Currently accepted & on the road${isDateFiltered ? ` • ${periodLabel}` : ''}`}
               icon={<Navigation className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
               title="Trip Fees to Earn"
               value={formatNaira(inTransitFees)}
-              description="Credited upon customer handover"
+              description={`Credited upon customer handover${isDateFiltered ? ` • ${periodLabel}` : ''}`}
               icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
@@ -741,7 +786,7 @@ export const RiderDashboardPage: React.FC = () => {
             <MetricCard
               title="Drop-off Addresses"
               value={`${new Set(inTransitOrders.map(o => o.address).filter(Boolean)).size} Locations`}
-              description="Distinct customer destinations"
+              description={`Distinct destinations${isDateFiltered ? ` • ${periodLabel}` : ''}`}
               icon={<Clock className="w-4 h-4 text-zinc-500" />}
             />
           </>
@@ -751,21 +796,21 @@ export const RiderDashboardPage: React.FC = () => {
         {activeTab === 'delivered' && (
           <>
             <MetricCard
-              title="Delivered (Lifetime)"
+              title={isDateFiltered ? `Delivered (${periodLabel})` : 'Delivered (Lifetime)'}
               value={`${totalCompletedTrips} Runs`}
-              description="Customer doorstep handovers"
+              description={isDateFiltered ? `Customer handovers • ${periodLabel}` : 'Customer doorstep handovers'}
               icon={<CheckCircle2 className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
               title="Delivered Today"
-              value={`${completedOrders.filter(o => o.delivered_at && new Date(o.delivered_at).toDateString() === new Date().toDateString()).length} Today`}
+              value={`${riderDeliveries.filter(o => o.status === 'delivered' && o.delivered_at && new Date(o.delivered_at).toDateString() === new Date().toDateString()).length} Today`}
               description="Doorstep completions today"
               icon={<Layers className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
-              title="Total Delivered Fees"
+              title={isDateFiltered ? 'Period Delivered Fees' : 'Total Delivered Fees'}
               value={formatNaira(deliveredFeesTotal)}
-              description="Commissions from verified runs"
+              description={isDateFiltered ? `Commissions • ${periodLabel}` : 'Commissions from verified runs'}
               icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
@@ -787,9 +832,9 @@ export const RiderDashboardPage: React.FC = () => {
               icon={<Receipt className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
-              title="Total Gross Earned"
-              value={formatNaira(lifetimeEarned)}
-              description="Cumulative gross historical earnings"
+              title={isDateFiltered ? `Earned (${periodLabel})` : 'Total Gross Earned'}
+              value={formatNaira(isDateFiltered ? filteredDeliveredFees : lifetimeEarned)}
+              description={isDateFiltered ? `${filteredDeliveredCount} completed runs • ${periodLabel}` : 'Cumulative gross historical earnings'}
               icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
@@ -799,9 +844,9 @@ export const RiderDashboardPage: React.FC = () => {
               icon={<CheckCircle2 className="w-4 h-4 text-zinc-500" />}
             />
             <MetricCard
-              title="This Month's Gross"
-              value={formatNaira(currentRider?.earnings_month ?? 0)}
-              description="Current calendar month total"
+              title={isDateFiltered ? `Runs (${periodLabel})` : "This Month's Gross"}
+              value={isDateFiltered ? `${filteredDeliveredCount} Runs` : formatNaira(currentRider?.earnings_month ?? 0)}
+              description={isDateFiltered ? `Trips completed in ${periodLabel}` : 'Current calendar month total'}
               icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
             />
           </>
@@ -992,6 +1037,10 @@ export const RiderDashboardPage: React.FC = () => {
                   d.address.toLowerCase().includes(q)
                 }
                 enableDateFilter={true}
+                dateRange={dateRange}
+                onDateRangeChange={setDateRange}
+                externalDateFilter={true}
+                dateField={getRiderTripDate}
                 exportFilename="smokey-rider-assigned-orders"
                 onRowClick={(order) => setPreviewOrder(order)}
                 emptyMessage="No pending trip assignments found. When kitchen dispatch assigns an order, it will appear here."
@@ -1016,6 +1065,10 @@ export const RiderDashboardPage: React.FC = () => {
                   d.address.toLowerCase().includes(q)
                 }
                 enableDateFilter={true}
+                dateRange={dateRange}
+                onDateRangeChange={setDateRange}
+                externalDateFilter={true}
+                dateField={getRiderTripDate}
                 exportFilename="smokey-rider-in-transit-orders"
                 onRowClick={(order) => setPreviewOrder(order)}
                 emptyMessage="No in-transit orders currently on the road. Accept an assigned order above to start delivery."
@@ -1040,6 +1093,10 @@ export const RiderDashboardPage: React.FC = () => {
                   d.address.toLowerCase().includes(q)
                 }
                 enableDateFilter={true}
+                dateRange={dateRange}
+                onDateRangeChange={setDateRange}
+                externalDateFilter={true}
+                dateField={getRiderTripDate}
                 exportFilename="smokey-rider-delivered-history"
                 onRowClick={(order) => setPreviewOrder(order)}
                 emptyMessage="No historical delivered orders found matching your search."
@@ -1091,6 +1148,10 @@ export const RiderDashboardPage: React.FC = () => {
                   d.address.toLowerCase().includes(q)
                 }
                 enableDateFilter={true}
+                dateRange={dateRange}
+                onDateRangeChange={setDateRange}
+                externalDateFilter={true}
+                dateField={getRiderTripDate}
                 exportFilename="smokey-rider-earnings-ledger"
                 onRowClick={(order) => setPreviewOrder(order)}
                 emptyMessage="No trip earnings found matching criteria."

@@ -21,7 +21,7 @@ export interface LifecycleActionResult {
  */
 export class OrderLifecycleService {
   /**
-   * 1. Confirm Rider Collection (Driver Collect)
+   * 1. Confirm Rider Collection (Rider Collect)
    * Atomically sets delivery_status='In Transit', packaging_status='packaged',
    * pickup_at=now(), and records the rider trip ledger entry in app_settings.
    */
@@ -603,6 +603,443 @@ export class OrderLifecycleService {
     }
   }
 
+  /**
+   * 11. Transfer Paid-Delivery Order to External Third Party (Customer's Own Rider)
+   */
+  static async transferToExternalThirdParty(
+    orderIdOrRef: string | number,
+    transferredBy: string = 'Operations Staff',
+    reason?: string
+  ): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('transfer_order_to_external_third_party', {
+        p_order_ref: canonicalRef,
+        p_transferred_by: transferredBy || 'Operations Staff',
+        p_reason: reason?.trim() || null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to transfer order to External Third Party',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to transfer order to External Third Party',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error transferring order to External Third Party',
+      }
+    }
+  }
+
+  /**
+   * 12. Complete External Third Party Handover & Payout to Customer's Rider
+   */
+  static async completeExternalThirdPartyHandover(
+    orderIdOrRef: string | number,
+    params: {
+      riderName: string
+      riderPhone: string
+      handoverStaff: string
+      payoutAmount: number
+      payoutMethod: 'cash' | 'bank_transfer' | 'none'
+      paidBy?: string
+      riderCompany?: string
+      payoutRef?: string
+      payoutProofPath?: string | null
+      notes?: string
+    }
+  ): Promise<LifecycleActionResult & { payout?: any }> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('complete_external_third_party_handover', {
+        p_order_ref: canonicalRef,
+        p_rider_name: params.riderName.trim(),
+        p_rider_phone: params.riderPhone.trim(),
+        p_handover_staff: params.handoverStaff.trim(),
+        p_payout_amount: params.payoutAmount,
+        p_payout_method: params.payoutMethod,
+        p_paid_by: params.paidBy?.trim() || params.handoverStaff.trim(),
+        p_rider_company: params.riderCompany?.trim() || null,
+        p_payout_ref: params.payoutRef?.trim() || null,
+        p_payout_proof_path: params.payoutProofPath || null,
+        p_notes: params.notes?.trim() || null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to complete External Third Party handover & payout',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to complete External Third Party handover & payout',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder, payout: res.payout }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error completing External Third Party handover',
+      }
+    }
+  }
+
+  /**
+   * 13. Revert Uncollected External Third Party Transfer Back to Dispatch Board
+   */
+  static async revertExternalThirdPartyTransfer(
+    orderIdOrRef: string | number,
+    revertedBy: string = 'Operations Staff',
+    reason?: string
+  ): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('revert_external_third_party_transfer', {
+        p_order_ref: canonicalRef,
+        p_reverted_by: revertedBy || 'Operations Staff',
+        p_reason: reason?.trim() || null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to revert External Third Party transfer',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to revert External Third Party transfer',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error reverting External Third Party transfer',
+      }
+    }
+  }
+
+  /**
+   * 14. Convert Delivery Order (Paid or Free) to Store Pickup Counter
+   */
+  static async convertOrderToStorePickup(
+    orderIdOrRef: string | number,
+    convertedBy: string = 'Operations Staff',
+    reason?: string
+  ): Promise<LifecycleActionResult> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    const staff = (convertedBy || '').trim() || 'Operations Staff'
+    const trimmedReason = reason?.trim() || undefined
+
+    try {
+      const { data, error } = await supabase.rpc('convert_order_to_store_pickup', {
+        p_order_ref: canonicalRef,
+        p_converted_by: staff,
+        p_reason: trimmedReason || null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to convert order to Store Pickup',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        if (res?.error === 'paid_delivery_use_external_third_party') {
+          return await this.fallbackConvertPaidOrderToStorePickup(canonicalRef, staff, trimmedReason)
+        }
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to convert order to Store Pickup',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return { success: true, order: confirmedOrder }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error converting order to Store Pickup',
+      }
+    }
+  }
+
+  /**
+   * 15. Super Admin Only: Historical Backfill Dispatch Across All 3 Modes
+   * (internal | third_party | external_third_party) — strictly past/today date.
+   */
+  static async backfillOrderDispatch(
+    orderIdOrRef: string | number,
+    params: {
+      backfillDate: string
+      backfillTime?: string
+      dispatchMode: 'internal' | 'third_party' | 'external_third_party'
+      markDelivered?: boolean
+      actorEmail: string
+      actorName?: string
+      reason?: string
+      riderId?: number | null
+      riderName?: string | null
+      bookedFee?: number | null
+      feeEvidencePath?: string | null
+    }
+  ): Promise<LifecycleActionResult & { effective_rider_delivery_fee?: number; payout_amount?: number }> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    const actorEmail = (params.actorEmail || '').trim().toLowerCase()
+    if (!actorEmail) {
+      return { success: false, error: 'forbidden', message: 'Only Root Super Admin can backfill dispatch records.' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('backfill_order_dispatch', {
+        p_order_ref: canonicalRef,
+        p_backfill_date: params.backfillDate,
+        p_backfill_time: params.backfillTime?.trim() || '18:00',
+        p_dispatch_mode: params.dispatchMode,
+        p_mark_delivered: params.dispatchMode === 'external_third_party' ? false : (params.markDelivered ?? true),
+        p_actor_email: actorEmail,
+        p_actor_name: params.actorName?.trim() || 'Super Admin',
+        p_reason: params.reason?.trim() || null,
+        p_rider_id: params.riderId ?? null,
+        p_rider_name: params.riderName?.trim() || null,
+        p_booked_fee: params.bookedFee ?? null,
+        p_fee_evidence_path: params.feeEvidencePath || null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to backfill order dispatch',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to backfill order dispatch',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return {
+        success: true,
+        order: confirmedOrder,
+        effective_rider_delivery_fee:
+          res.effective_rider_delivery_fee !== undefined ? Number(res.effective_rider_delivery_fee) : undefined,
+        payout_amount: res.payout_amount !== undefined ? Number(res.payout_amount) : undefined,
+      }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error backfilling order dispatch',
+      }
+    }
+  }
+
+  /**
+   * 16. Super Admin Only: Historical Backfill for External Third Party Handover & Payout
+   */
+  static async backfillCompleteExternalThirdPartyHandover(
+    orderIdOrRef: string | number,
+    params: {
+      backfillDate: string
+      backfillTime?: string
+      actorEmail: string
+      riderName: string
+      riderPhone: string
+      handoverStaff: string
+      payoutAmount: number
+      payoutMethod: 'cash' | 'bank_transfer' | 'none'
+      paidBy?: string
+      riderCompany?: string
+      payoutRef?: string
+      payoutProofPath?: string | null
+      notes?: string
+    }
+  ): Promise<LifecycleActionResult & { payout?: any }> {
+    const canonicalRef = getCanonicalOrderRef(orderIdOrRef) || String(orderIdOrRef).trim()
+    if (!canonicalRef) {
+      return { success: false, error: 'invalid_id', message: 'Order reference required' }
+    }
+
+    const actorEmail = (params.actorEmail || '').trim().toLowerCase()
+    if (!actorEmail) {
+      return { success: false, error: 'forbidden', message: 'Only Root Super Admin can backfill External Third Party handovers.' }
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('backfill_complete_external_third_party_handover', {
+        p_order_ref: canonicalRef,
+        p_backfill_date: params.backfillDate,
+        p_backfill_time: params.backfillTime?.trim() || '18:00',
+        p_actor_email: actorEmail,
+        p_rider_name: params.riderName.trim(),
+        p_rider_phone: params.riderPhone.trim(),
+        p_handover_staff: params.handoverStaff.trim(),
+        p_payout_amount: params.payoutAmount,
+        p_payout_method: params.payoutMethod,
+        p_paid_by: params.paidBy?.trim() || params.handoverStaff.trim(),
+        p_rider_company: params.riderCompany?.trim() || null,
+        p_payout_ref: params.payoutRef?.trim() || null,
+        p_payout_proof_path: params.payoutProofPath || null,
+        p_notes: params.notes?.trim() || null,
+      })
+
+      if (error) {
+        return {
+          success: false,
+          error: 'rpc_error',
+          message: error.message || 'Failed to backfill External Third Party handover & payout',
+        }
+      }
+
+      const res = data as any
+      if (!res?.success) {
+        return {
+          success: false,
+          error: res?.error || 'rpc_failed',
+          message: res?.message || 'Failed to backfill External Third Party handover & payout',
+        }
+      }
+
+      const confirmedOrder = res.order as AuthoritativeOrder
+      if (confirmedOrder) {
+        OrderCache.putOrder(confirmedOrder).catch(() => {})
+        OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+      }
+
+      return {
+        success: true,
+        order: confirmedOrder,
+        payout: res.payout,
+      }
+    } catch (err: any) {
+      return {
+        success: false,
+        error: 'exception',
+        message: err?.message || 'Unexpected error backfilling External Third Party handover & payout',
+      }
+    }
+  }
+
+  /**
+   * 17. Super Admin Only: Backfill Assigned Order and Mark as Delivered (Compat Wrapper)
+   */
+  static async backfillAssignedOrderDelivered(
+    orderIdOrRef: string | number,
+    params: {
+      deliveryDate: string
+      deliveryTime?: string
+      actorEmail: string
+      actorName?: string
+      reason?: string
+      syncScheduledDate?: boolean
+      riderId?: number | null
+      riderName?: string | null
+      riderType?: 'internal' | 'third_party' | null
+    }
+  ): Promise<LifecycleActionResult & { effective_rider_delivery_fee?: number }> {
+    return OrderLifecycleService.backfillOrderDispatch(orderIdOrRef, {
+      backfillDate: params.deliveryDate,
+      backfillTime: params.deliveryTime,
+      dispatchMode: params.riderType === 'third_party' ? 'third_party' : 'internal',
+      markDelivered: true,
+      actorEmail: params.actorEmail,
+      actorName: params.actorName,
+      reason: params.reason,
+      riderId: params.riderId,
+      riderName: params.riderName,
+    })
+  }
+
   // ==========================================
   // Resilient Fallbacks (OrderRepository)
   // ==========================================
@@ -689,6 +1126,107 @@ export class OrderLifecycleService {
     if (!ok) return { success: false, error: 'fallback_failed', message: 'Could not update order via fallback' }
     const order = await OrderRepository.getOrderById(canonicalRef)
     return { success: true, order: order || undefined }
+  }
+
+  private static async fallbackConvertPaidOrderToStorePickup(
+    canonicalRef: string,
+    convertedBy: string,
+    reason?: string
+  ): Promise<LifecycleActionResult> {
+    const existing = await OrderRepository.getOrderById(canonicalRef)
+    if (!existing) {
+      return { success: false, error: 'not_found', message: `Order ${canonicalRef} not found` }
+    }
+
+    const st = (existing.status || '').toLowerCase()
+    const dst = (existing.delivery_status || '').toLowerCase()
+    if (['delivered', 'cancelled', 'refunded'].includes(st) || dst === 'delivered') {
+      return {
+        success: false,
+        error: 'invalid_order_status',
+        message: 'Delivered, cancelled, or refunded orders cannot be transferred to Store Pickup',
+      }
+    }
+
+    if (
+      (existing.delivery_zone || '').toLowerCase() === 'store pickup' ||
+      ['ready for pickup', 'ready_for_pickup', 'collected'].includes(dst)
+    ) {
+      return {
+        success: false,
+        error: 'already_store_pickup',
+        message: `Order ${existing.id} is already a Store Pickup order`,
+      }
+    }
+
+    if ((existing.external_rider_payout_status || '').toLowerCase() === 'paid') {
+      return {
+        success: false,
+        error: 'already_paid_out',
+        message: `Order ${existing.id} has already been paid out to an external rider`,
+      }
+    }
+
+    const pkg = (existing.packaging_status || '').toLowerCase()
+    const nextDeliveryStatus =
+      pkg === 'packaged' || pkg === 'dispatched' ? 'Ready for Pickup' : 'In Packaging Queue'
+
+    const paidFee = Number(existing.delivery_fee || 0)
+    const auditNote =
+      `[Transferred to Store Pickup by ${convertedBy} — original zone: ${existing.delivery_zone?.trim() || 'N/A'}` +
+      (paidFee > 0 ? `, original paid delivery fee: ₦${paidFee}` : '') +
+      `, address: ${existing.delivery_address?.trim() || 'N/A'}` +
+      (reason ? `, reason: ${reason}` : '') +
+      ']'
+    const combinedNotes = [existing.notes?.trim(), auditNote].filter(Boolean).join(' ')
+
+    const ok = await OrderRepository.updateOrder(existing.id, {
+      delivery_zone: 'Store Pickup',
+      delivery_address: 'Store Pickup Counter',
+      base_delivery_fee: 0,
+      delivery_fee: 0,
+      rider_type: 'internal',
+      rider_name: null,
+      rider_id: null,
+      third_party_provider: null,
+      booked_fee: null,
+      fee_verify_status: 'none',
+      pickup_at: null,
+      external_rider_status: null,
+      external_rider_transferred_at: null,
+      external_rider_transferred_by: null,
+      external_rider_transfer_reason: null,
+      external_rider_name: null,
+      external_rider_phone: null,
+      external_rider_company: null,
+      external_rider_handover_staff: null,
+      external_rider_collected_at: null,
+      external_rider_payout_amount: 0,
+      external_rider_payout_method: null,
+      external_rider_payout_status: null,
+      external_rider_payout_ref: null,
+      external_rider_payout_proof_path: null,
+      external_rider_paid_at: null,
+      external_rider_paid_by: null,
+      delivery_status: nextDeliveryStatus,
+      notes: combinedNotes,
+    })
+
+    if (!ok) {
+      return {
+        success: false,
+        error: 'fallback_failed',
+        message: 'Could not transfer paid order to Store Pickup via fallback',
+      }
+    }
+
+    const confirmedOrder = await OrderRepository.getOrderById(existing.id)
+    if (confirmedOrder) {
+      OrderCache.putOrder(confirmedOrder).catch(() => {})
+      OrderSyncManager.broadcastLifecycleUpdate(confirmedOrder).catch(() => {})
+    }
+
+    return { success: true, order: confirmedOrder || undefined }
   }
 }
 

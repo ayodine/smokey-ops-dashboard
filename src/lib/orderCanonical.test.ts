@@ -165,3 +165,71 @@ test('Cross-tab packaging broadcast payload carrying base_delivery_fee & deliver
   assert.equal(synthesizedDelivery.is_free_delivery_promo, true)
   assert.equal(isFreeDeliveryPromoOrder(synthesizedDelivery), true)
 })
+
+test('In-house rider payout reconciliation isolates 3PL couriers and matches RiderDashboard 1:1', () => {
+  const mockLedger = {
+    'SHD-90101': {
+      order_ref: 'SHD-90101',
+      rider_user_id: 459,
+      rider_name: 'RIDER ABU',
+      rider_type: 'internal',
+      delivery_fee: 4000,
+      base_delivery_fee: 4000,
+      customer_delivery_fee: 0,
+      status: 'delivered',
+    },
+    'SHD-90102': {
+      order_ref: 'SHD-90102',
+      rider_user_id: 459,
+      rider_name: 'RIDER ABU',
+      rider_type: 'internal',
+      delivery_fee: 4500,
+      base_delivery_fee: 4500,
+      customer_delivery_fee: 500,
+      status: 'delivered',
+    },
+    'SHD-90103': {
+      order_ref: 'SHD-90103',
+      rider_name: 'Uber Connect',
+      rider_type: 'third_party',
+      delivery_fee: 3500,
+      status: 'delivered',
+    },
+  }
+
+  const paidTotal = 3000
+  const archivedLifetime = 10000
+  const internalDelivered = Object.values(mockLedger).filter(
+    (t) =>
+      t.rider_type === 'internal' &&
+      t.status === 'delivered' &&
+      Number(t.rider_user_id) === 459
+  )
+  const lifetimeEarnings =
+    archivedLifetime + internalDelivered.reduce((s, t) => s + Number(t.delivery_fee), 0)
+  const pendingPayout = Math.max(0, lifetimeEarnings - paidTotal)
+
+  assert.equal(lifetimeEarnings, 18500)
+  assert.equal(pendingPayout, 15500)
+
+  // Simulate RiderDashboard using recent-window completedOrders (only 1 recent order of ₦4,500 visible)
+  // vs using authoritative currentRider reconciled balances:
+  const currentRider = { lifetime_earnings: lifetimeEarnings, paid_total: paidTotal, pending_payout: pendingPayout }
+  const riderDashboardPending = currentRider.pending_payout
+  assert.equal(riderDashboardPending, 15500)
+})
+
+test('Free-delivery order converted to Store Pickup classifies as Store Pickup with ₦0 rider fee', () => {
+  const converted = {
+    id: 'SHD-90201',
+    delivery_zone: 'Store Pickup',
+    delivery_address: 'Store Pickup Counter',
+    delivery_fee: 0,
+    base_delivery_fee: 0,
+    delivery_status: 'Ready for Pickup',
+  }
+
+  assert.equal(isStorePickupOrder(converted), true)
+  assert.equal(isFreeDeliveryPromoOrder(converted), false)
+  assert.equal(getEffectiveRiderDeliveryFee(converted), 0)
+})

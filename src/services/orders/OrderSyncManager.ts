@@ -33,7 +33,7 @@ export class OrderSyncManager {
     if (this.channel) return this.channel
     if (typeof window === 'undefined') return null
 
-    this.connectionStatus = 'CONNECTING'
+    this.setConnectionStatus('CONNECTING')
 
     // 0. Initialize native browser BroadcastChannel for 0ms cross-tab synchronization
     if (!this.localTabChannel && 'BroadcastChannel' in window) {
@@ -184,13 +184,13 @@ export class OrderSyncManager {
       ch.subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           const isReconnect = this.wasDisconnected
-          this.connectionStatus = 'CONNECTED'
+          this.setConnectionStatus('CONNECTED')
           this.wasDisconnected = false
           if (isReconnect) {
             console.info('[OrderSyncManager] Reconnected. Reconciling active queues.')
           }
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          this.connectionStatus = 'DISCONNECTED'
+          this.setConnectionStatus('DISCONNECTED')
           this.wasDisconnected = true
         }
       })
@@ -210,7 +210,7 @@ export class OrderSyncManager {
       return ch
     } catch (err) {
       console.warn('[OrderSyncManager] Error creating channel:', err)
-      this.connectionStatus = 'DISCONNECTED'
+      this.setConnectionStatus('DISCONNECTED')
       return null
     }
   }
@@ -487,11 +487,30 @@ export class OrderSyncManager {
     return hasChange ? patched : list
   }
 
+  private static setConnectionStatus(status: 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED'): void {
+    if (this.connectionStatus === status) return
+    this.connectionStatus = status
+    this.notifyListeners(
+      {
+        event: 'system.connection_status',
+        order_id: '',
+        order_ref: '',
+        updated_at: new Date().toISOString(),
+        data: { status },
+      },
+      false
+    )
+  }
+
   /**
    * Check current connection state
    */
   static isConnected(): boolean {
     return this.connectionStatus === 'CONNECTED'
+  }
+
+  static getConnectionStatus(): 'CONNECTED' | 'CONNECTING' | 'DISCONNECTED' {
+    return this.connectionStatus
   }
 
   /**
@@ -516,7 +535,7 @@ export class OrderSyncManager {
     }
     this.listeners.clear()
     this.lastSeenUpdatedAt.clear()
-    this.connectionStatus = 'DISCONNECTED'
+    this.setConnectionStatus('DISCONNECTED')
   }
 }
 

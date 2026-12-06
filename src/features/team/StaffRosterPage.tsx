@@ -105,7 +105,7 @@ export const StaffRosterPage: React.FC = () => {
     <div className="space-y-6 font-sans">
       <PageHeader
         title="Operations Staff Roster"
-        subtitle="Manage cooks, quality control inspectors, warehouse storekeepers, and delivery drivers."
+        subtitle="Manage cooks, quality control inspectors, warehouse storekeepers, and delivery riders."
       />
 
       <ResizableTable

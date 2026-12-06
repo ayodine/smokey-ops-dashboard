@@ -17,6 +17,7 @@ import { Toggle } from '@/components/ui/Toggle'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { DateTimePicker } from '@/components/ui/DateTimePicker'
 import { type DateRange, isWithinDateRange } from '@/components/ui/DateRangePicker'
+import { formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { formatNaira, formatQuantity, formatDate, cn } from '@/lib/utils'
 
 const formatUnit = (unit?: string) => {
@@ -518,19 +519,22 @@ export const ProductionBatchesPage: React.FC = () => {
     }))
   }
 
-  const [dateRange, setDateRange] = useState<DateRange | null>(null)
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
+  const getBatchAuditDate = (b: ProductionBatch) => b.started_at || b.completed_at || b.created_at || ''
 
   // Dynamic batch filtering with date range active synchronization
   const isBatchWithinRange = (b: ProductionBatch) => {
-    if (!dateRange) return true
-    const dateStr = b.started_at || b.completed_at || b.created_at
+    if (!isDateFiltered) return true
+    const dateStr = getBatchAuditDate(b)
     if (!dateStr) return true
     return isWithinDateRange(dateStr, dateRange)
   }
 
   const dateFilteredBatches = useMemo(() => {
     return productionBatches.filter(isBatchWithinRange)
-  }, [productionBatches, dateRange])
+  }, [productionBatches, dateRange, isDateFiltered])
 
   const dateFilteredPrepQueued = useMemo(() => {
     return dateFilteredBatches.filter(b => b.status === 'draft')
@@ -545,9 +549,9 @@ export const ProductionBatchesPage: React.FC = () => {
   }, [dateFilteredBatches])
 
   const dateFilteredIntermediatePreps = useMemo(() => {
-    if (!dateRange) return intermediatePreps
+    if (!isDateFiltered) return intermediatePreps
     return intermediatePreps.filter(p => isWithinDateRange(p.created_at, dateRange))
-  }, [intermediatePreps, dateRange])
+  }, [intermediatePreps, dateRange, isDateFiltered])
 
   const totalBatches = dateFilteredBatches.length
   const totalProducedUnits = dateFilteredCompleted.reduce((acc, b) => acc + b.actual_output, 0)
@@ -1591,35 +1595,35 @@ export const ProductionBatchesPage: React.FC = () => {
         <MetricCard
           title="Total Batches"
           value={totalBatches}
-          description={dateRange ? "In selected date range" : "All batches recorded"}
+          description={isDateFiltered ? `In range • ${periodLabel}` : 'All batches recorded'}
           icon={<Factory className="w-4 h-4 text-primary" />}
           noData={false}
         />
         <MetricCard
           title="Prep Queued"
           value={dateFilteredPrepQueued.length}
-          description="Awaiting grill ignition"
+          description={`Awaiting grill ignition${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Clock className="w-4 h-4 text-amber-500" />}
           noData={false}
         />
         <MetricCard
           title="On Smoking Grills"
           value={dateFilteredProducing.length}
-          description="Cooking in chambers"
+          description={`Cooking in chambers${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Flame className="w-4 h-4 text-rose-500" />}
           noData={false}
         />
         <MetricCard
           title="Recipe Preps Ready"
-          value={`${intermediatePreps.filter(p => p.status === 'active').reduce((acc, p) => acc + p.remaining_qty, 0)} kg/L`}
-          description={`${intermediatePreps.filter(p => p.status === 'active').length} active intermediate mixes`}
+          value={`${dateFilteredIntermediatePreps.filter(p => p.status === 'active').reduce((acc, p) => acc + p.remaining_qty, 0)} kg/L`}
+          description={`${dateFilteredIntermediatePreps.filter(p => p.status === 'active').length} active intermediate mixes${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Layers className="w-4 h-4 text-blue-600" />}
           noData={false}
         />
         <MetricCard
           title="Finished Batches"
           value={dateFilteredCompleted.length}
-          description="QC inspected & finalized"
+          description={`QC inspected & finalized${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CheckCircle2 className="w-4 h-4 text-emerald-500" />}
           noData={false}
         />
@@ -1644,6 +1648,7 @@ export const ProductionBatchesPage: React.FC = () => {
       <div>
         {activeTab === 'all' && (
           <DataTable
+            tableId="production_all_batches"
             data={dateFilteredBatches}
             columns={allColumns}
             searchable={true}
@@ -1651,11 +1656,15 @@ export const ProductionBatchesPage: React.FC = () => {
             title="All Production Batches"
             exportFilename="smokey-all-production-batches"
             onRowClick={(b) => handleOpenPreview(b)}
+            dateRange={dateRange}
+            externalDateFilter={true}
+            dateField={getBatchAuditDate}
             onDateRangeChange={setDateRange}
           />
         )}
         {activeTab === 'prep_queued' && (
           <DataTable
+            tableId="production_prep_queued_batches"
             data={dateFilteredPrepQueued}
             columns={activeColumns}
             searchable={true}
@@ -1663,11 +1672,15 @@ export const ProductionBatchesPage: React.FC = () => {
             title="Active Prep Queued Batch"
             exportFilename="smokey-active-prep-batches"
             onRowClick={(b) => handleOpenPreview(b)}
+            dateRange={dateRange}
+            externalDateFilter={true}
+            dateField={getBatchAuditDate}
             onDateRangeChange={setDateRange}
           />
         )}
         {activeTab === 'cooking' && (
           <DataTable
+            tableId="production_cooking_batches"
             data={dateFilteredProducing}
             columns={ongoingColumns}
             searchable={true}
@@ -1675,11 +1688,15 @@ export const ProductionBatchesPage: React.FC = () => {
             title="On Smoking Grills Batches"
             exportFilename="smokey-producing-batches"
             onRowClick={(b) => handleOpenPreview(b)}
+            dateRange={dateRange}
+            externalDateFilter={true}
+            dateField={getBatchAuditDate}
             onDateRangeChange={setDateRange}
           />
         )}
         {activeTab === 'completed' && (
           <DataTable
+            tableId="production_completed_batches"
             data={dateFilteredCompleted}
             columns={completedColumns}
             searchable={true}
@@ -1687,11 +1704,15 @@ export const ProductionBatchesPage: React.FC = () => {
             title="Finished Cooking Run"
             exportFilename="smokey-completed-batches"
             onRowClick={(b) => handleOpenPreview(b)}
+            dateRange={dateRange}
+            externalDateFilter={true}
+            dateField={getBatchAuditDate}
             onDateRangeChange={setDateRange}
           />
         )}
         {activeTab === 'intermediate_preps' && (
           <DataTable
+            tableId="production_intermediate_preps"
             data={dateFilteredIntermediatePreps}
             columns={intermediateColumns}
             searchable={true}
@@ -1702,6 +1723,9 @@ export const ProductionBatchesPage: React.FC = () => {
               setSelectedPrep(p)
               setIsPrepProvenanceModalOpen(true)
             }}
+            dateRange={dateRange}
+            externalDateFilter={true}
+            dateField={(p) => p.created_at}
             onDateRangeChange={setDateRange}
           />
         )}

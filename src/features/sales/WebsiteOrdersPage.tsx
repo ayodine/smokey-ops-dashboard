@@ -6,7 +6,7 @@ import { KumoTabs } from '@/components/ui/KumoTabs'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
 import { TableActionButton } from '@/components/ui/TableActionButton'
 import { Button } from '@/components/ui/Button'
-import { ActionMenu } from '@/components/ui/ActionMenu'
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/Input'
 import { SingleDatePicker } from '@/components/ui/SingleDatePicker'
@@ -16,8 +16,11 @@ import { TrafficSourceBadge, TrafficSourceIcon } from '@/components/ui/TrafficSo
 import { type DateRange } from '@/components/ui/DateRangePicker'
 import { resolveDateRangeBounds, formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { parseOrderAttribution } from '@/lib/cartAttribution'
-import { useSmokeyOps, getOfficeOpeningHourForDate, OPS_FRESH_START_CUTOFF, resolveOrderItemsSummary } from '@/context/SmokeyOpsContext'
+import { useSmokeyOps, isRootSuperAdmin, getOfficeOpeningHourForDate, OPS_FRESH_START_CUTOFF, resolveOrderItemsSummary } from '@/context/SmokeyOpsContext'
+import { canBackfillAssignedOrder } from '@/lib/backfillDelivery'
+import { BackfillDeliveredModal, type BackfillModalTarget } from '@/features/logistics/components/BackfillDeliveredModal'
 import { supabase } from '@/lib/supabase'
+import { useSyncedOrderSearchParam } from '@/hooks/useOrderSearchRedirect'
 import { OrderQueries, OrderSyncManager, type OrderCursor, type WebsiteOrdersKPISummary, type OrderTrafficSourceFilter } from '@/services/orders'
 import { SEED_WEBSITE_ORDERS } from '@/lib/smokeyData'
 import { formatNaira, formatDate, cleanOrderNotes, parseOrderNotes, cn } from '@/lib/utils'
@@ -39,6 +42,7 @@ import {
   X,
   Loader2,
   Calendar,
+  CalendarClock,
   Sparkles,
   ChevronRight,
   Receipt,
@@ -54,7 +58,16 @@ import {
   Filter
 } from 'lucide-react'
 import { playOrderRingtone5s, stopOrderRingtone, isOrderRingtonePlaying } from '@/lib/notificationAudio'
-import { getCanonicalOrderRef, extractNumericOrderId, deduplicateByOrderRef } from '@/lib/orderCanonical'
+import {
+  getCanonicalOrderRef,
+  extractNumericOrderId,
+  deduplicateByOrderRef,
+  isStorePickupOrder,
+  getEffectiveRiderDeliveryFee,
+  isFreeDeliveryPromoOrder,
+  isSubsidizedDeliveryPromoOrder,
+  deriveWebsiteOrderFulfillmentStatus,
+} from '@/lib/orderCanonical'
 
 export interface WebsiteOrder {
   id: string | number
@@ -66,7 +79,12 @@ export interface WebsiteOrder {
   items_summary: string
   raw_items?: any[]
   total_amount: number
+  vat_amount?: number
+  coupon_discount?: number
   delivery_fee: number
+  base_delivery_fee?: number | null
+  delivery_zone?: string | null
+  is_free_delivery_promo?: boolean
   channel: string
   traffic_source?: string | null
   utm_source?: string | null
@@ -80,6 +98,13 @@ export interface WebsiteOrder {
   scheduled_delivery_at: string
   paid_at?: string
   rider_name: string
+  rider_type?: 'internal' | 'third_party' | 'external_third_party' | null
+  external_rider_status?: 'awaiting_collection' | 'collected' | string | null
+  external_rider_name?: string | null
+  external_rider_phone?: string | null
+  external_rider_payout_amount?: number | null
+  external_rider_payout_method?: string | null
+  external_rider_payout_status?: string | null
   notes: string
 }
 
@@ -108,19 +133,7 @@ export const highlightSearchMatch = (text: string, query: string) => {
 
 // Convert raw Supabase orders + order_items records into typed WebsiteOrder objects
 export const mapSupabaseOrderToWebsiteOrder = (raw: any): WebsiteOrder => {
-  const status = String(raw.delivery_status || raw.status || '').toLowerCase()
-  let fulfillment_status: WebsiteOrder['fulfillment_status'] = 'in_intake'
-  if (status.includes('deliver') || status.includes('collect') || Boolean(raw.delivered_at)) {
-    fulfillment_status = 'delivered'
-  } else if (status.includes('transit') || status.includes('dispatch') || status.includes('shipped') || status.includes('out_for_delivery') || status.includes('on_road')) {
-    fulfillment_status = 'in_transit'
-  } else if (status.includes('ready') || status.includes('packed') || status.includes('packaged')) {
-    fulfillment_status = 'ready_for_dispatch'
-  } else if (status.includes('pack') || status.includes('process') || status.includes('prep') || status.includes('cook') || status.includes('paid')) {
-    fulfillment_status = 'packaging'
-  } else {
-    fulfillment_status = 'in_intake'
-  }
+  const fulfillment_status = deriveWebsiteOrderFulfillmentStatus(raw)
 
   const items = resolveOrderItemsSummary(raw)
 
@@ -159,6 +172,9 @@ export const mapSupabaseOrderToWebsiteOrder = (raw: any): WebsiteOrder => {
     raw_items: Array.isArray(raw.order_items) ? raw.order_items : [],
     total_amount: Number(raw.total) || 0,
     delivery_fee: Number(raw.delivery_fee) || 0,
+    base_delivery_fee: Number(raw.base_delivery_fee) || 0,
+    delivery_zone: raw.delivery_zone || null,
+    is_free_delivery_promo: isFreeDeliveryPromoOrder(raw),
     channel,
     traffic_source: raw.traffic_source || null,
     utm_source: raw.utm_source || null,
@@ -172,6 +188,13 @@ export const mapSupabaseOrderToWebsiteOrder = (raw: any): WebsiteOrder => {
     scheduled_delivery_at: scheduledAt,
     paid_at: raw.paid_at || '',
     rider_name: raw.rider_name || (raw.delivery_status ? 'Assigned Rider' : 'Pending Rider'),
+    rider_type: (raw.rider_type as any) || 'internal',
+    external_rider_status: raw.external_rider_status || null,
+    external_rider_name: raw.external_rider_name || null,
+    external_rider_phone: raw.external_rider_phone || null,
+    external_rider_payout_amount: raw.external_rider_payout_amount !== undefined && raw.external_rider_payout_amount !== null ? Number(raw.external_rider_payout_amount) : null,
+    external_rider_payout_method: raw.external_rider_payout_method || null,
+    external_rider_payout_status: raw.external_rider_payout_status || null,
     notes: raw.notes || ''
   }
 }
@@ -223,15 +246,32 @@ const buildReceiptLineItems = (order: WebsiteOrder): Array<{ name: string; qty: 
   }))
 }
 
+const getOrderVatAmount = (order: WebsiteOrder): number => {
+  const explicitVat = Number(order.vat_amount) || 0
+  if (explicitVat > 0) return explicitVat
+  if (Array.isArray(order.raw_items) && order.raw_items.length > 0) {
+    const itemsSum = order.raw_items.reduce((s: number, i: any) => s + (Number(i.price) || 0) * Math.max(1, Number(i.qty) || 1), 0)
+    const deliveryFee = Number(order.delivery_fee) || 0
+    const discount = Number(order.coupon_discount) || 0
+    const total = Number(order.total_amount) || 0
+    if (itemsSum > 0 && Math.round(total - itemsSum - deliveryFee + discount) === 200) {
+      return 200
+    }
+  }
+  return 0
+}
+
 // Opens a print-ready receipt window, auto-triggers the native print/PDF dialog and leaves an
 // interactive preview (Print / Save as PDF, Close, Back to orders) once that dialog is dismissed.
 export const printOrderReceipt = (order: WebsiteOrder) => {
   const naira = (n: number) => '₦' + Math.round(Number(n) || 0).toLocaleString()
   const lineItems = buildReceiptLineItems(order)
   const deliveryFee = Number(order.delivery_fee) || 0
+  const discount = Number(order.coupon_discount) || 0
+  const vatAmount = getOrderVatAmount(order)
   const total = Number(order.total_amount) || 0
   const itemsTotal = lineItems.reduce((s, i) => s + (i.amount || 0), 0)
-  const subtotal = itemsTotal > 0 ? itemsTotal : Math.max(total - deliveryFee, 0)
+  const subtotal = itemsTotal > 0 ? itemsTotal : Math.max(total - deliveryFee - vatAmount + discount, 0)
 
   const created = order.created_at ? new Date(order.created_at) : null
   const dateStr = created && !isNaN(created.getTime())
@@ -468,6 +508,8 @@ export const printOrderReceipt = (order: WebsiteOrder) => {
       </table>
 
       <div class="row"><span>Subtotal</span><span>${naira(subtotal)}</span></div>
+      ${discount > 0 ? `<div class="row"><span>Discount</span><span>−${naira(discount)}</span></div>` : ''}
+      ${vatAmount > 0 ? `<div class="row"><span>Tax / Service Fee</span><span>${naira(vatAmount)}</span></div>` : ''}
       <div class="row"><span>Delivery Fee</span><span>${deliveryFee > 0 ? naira(deliveryFee) : 'Free'}</span></div>
 
       <hr class="divider" />
@@ -532,13 +574,57 @@ export const WebsiteOrdersPage: React.FC = () => {
     refreshWebsiteOrders: fetchLiveOrders,
     isOrdersRefreshing: isRefreshing,
     logisticsDeliveries,
+    externalThirdPartyOrders,
     packagingQueue,
     scheduledOrders,
     storePickups,
     rescheduleOrderDelivery,
+    transferOrderToExternalThirdParty,
+    convertOrderToStorePickup,
+    confirmPackagingOrder,
+    backfillAssignedOrderDelivered,
     hasPermission,
     currentAccount
   } = useSmokeyOps()
+  const isSuperAdmin = isRootSuperAdmin(currentAccount)
+  const [backfillOrderModalTarget, setBackfillOrderModalTarget] = useState<{
+    orderRef: string
+    modalTarget: BackfillModalTarget
+  } | null>(null)
+  const [packingOrderRef, setPackingOrderRef] = useState<string | null>(null)
+
+  const handleQuickPackOrder = async (order: WebsiteOrder) => {
+    const ref = getCanonicalOrderRef(order) || order.order_ref
+    const numId = extractNumericOrderId(ref, Number(order.id))
+    setPackingOrderRef(ref)
+    try {
+      const ok = await confirmPackagingOrder(numId)
+      if (ok) {
+        const isPickup = isStorePickupOrder(order)
+        setSelectedOrder(prev =>
+          prev && getCanonicalOrderRef(prev) === ref
+            ? {
+                ...prev,
+                fulfillment_status: 'ready_for_dispatch',
+                rider_name: isPickup ? 'Ready at Pickup Counter' : 'Packaged — Ready for Dispatch',
+              }
+            : prev
+        )
+        fetchKpis()
+        fetchPage()
+      }
+    } finally {
+      setPackingOrderRef(null)
+    }
+  }
+  const canTransferExternal3P =
+    hasPermission('perm_external_3pl_manage') ||
+    hasPermission('perm_queue_assign') ||
+    hasPermission('perm_orders_status')
+  const [isTransferModalOpen, setIsTransferModalOpen] = useState(false)
+  const [transferTarget, setTransferTarget] = useState<'external_third_party' | 'store_pickup'>('external_third_party')
+  const [transferReasonInput, setTransferReasonInput] = useState('')
+  const [isSubmittingTransfer, setIsSubmittingTransfer] = useState(false)
   const canViewKPIs = hasPermission('perm_orders_kpi_view')
   const canManagePOS = hasPermission('perm_pos_manage') || hasPermission('perm_orders_status')
   const canExportOrders = hasPermission('perm_orders_export')
@@ -570,7 +656,7 @@ export const WebsiteOrdersPage: React.FC = () => {
   const [isSubmittingSchedule, setIsSubmittingSchedule] = useState(false)
 
   // Search State with Full Historical Supabase Querying & Autocomplete Suggestions
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useSyncedOrderSearchParam()
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [isSearchingBackend, setIsSearchingBackend] = useState(false)
   const [backendSuggestions, setBackendSuggestions] = useState<WebsiteOrder[]>([])
@@ -786,6 +872,7 @@ export const WebsiteOrdersPage: React.FC = () => {
   // Enrich server-paginated orders with live operational workflow state from SmokeyOpsContext
   const displayOrders = useMemo(() => {
     const deliveryMap = new Map(logisticsDeliveries.map(d => [getCanonicalOrderRef(d), d]))
+    const externalMap = new Map(externalThirdPartyOrders.map(e => [getCanonicalOrderRef(e), e]))
     const pickupMap = new Map(storePickups.map(p => [getCanonicalOrderRef(p), p]))
     const packagingMap = new Map(packagingQueue.map(p => [getCanonicalOrderRef(p), p]))
     const scheduledMap = new Map(scheduledOrders.map(s => [getCanonicalOrderRef(s), s]))
@@ -793,18 +880,44 @@ export const WebsiteOrdersPage: React.FC = () => {
     return serverOrders.map(ord => {
       const ref = getCanonicalOrderRef(ord)
       const activeDelivery = deliveryMap.get(ref)
+      const activeExternal = externalMap.get(ref)
       const activePickup = pickupMap.get(ref)
       const activePkg = packagingMap.get(ref)
       const activeSched = scheduledMap.get(ref)
 
       let fulfillment_status: WebsiteOrder['fulfillment_status'] = ord.fulfillment_status
       let rider_name = ord.rider_name
+      let rider_type = ord.rider_type
+      let external_rider_status = ord.external_rider_status
+      let external_rider_name = ord.external_rider_name
+      let external_rider_phone = ord.external_rider_phone
+      let external_rider_payout_amount = ord.external_rider_payout_amount
+      let external_rider_payout_method = ord.external_rider_payout_method
+      let external_rider_payout_status = ord.external_rider_payout_status
 
       if (activePickup && activePickup.order_status === 'collected') {
         fulfillment_status = 'delivered'
         rider_name = activePickup.collected_by
           ? `Collected by ${activePickup.collected_by}`
           : 'Store Pickup — Collected'
+      } else if (activeExternal || ord.rider_type === 'external_third_party') {
+        rider_type = 'external_third_party'
+        const extStatus = activeExternal?.external_rider_status || ord.external_rider_status
+        const extRiderName = activeExternal?.external_rider_name || ord.external_rider_name
+        const extPayoutAmt = activeExternal?.external_rider_payout_amount ?? ord.external_rider_payout_amount ?? ord.delivery_fee
+        external_rider_status = extStatus
+        external_rider_name = extRiderName
+        external_rider_phone = activeExternal?.external_rider_phone || ord.external_rider_phone
+        external_rider_payout_amount = extPayoutAmt
+        external_rider_payout_method = activeExternal?.external_rider_payout_method || ord.external_rider_payout_method
+        external_rider_payout_status = activeExternal?.external_rider_payout_status || ord.external_rider_payout_status
+        if (extStatus === 'collected' || ord.fulfillment_status === 'delivered') {
+          fulfillment_status = 'delivered'
+          rider_name = extRiderName ? `External Rider: ${extRiderName}` : 'External Third Party — Collected'
+        } else {
+          fulfillment_status = 'ready_for_dispatch'
+          rider_name = `External Third Party (${formatNaira(extPayoutAmt || 0)} Payout Pending)`
+        }
       } else if (activeDelivery) {
         if (activeDelivery.status === 'delivered') {
           fulfillment_status = 'delivered'
@@ -848,10 +961,17 @@ export const WebsiteOrdersPage: React.FC = () => {
         order_ref: ref || ord.order_ref,
         fulfillment_status,
         rider_name,
+        rider_type,
+        external_rider_status,
+        external_rider_name,
+        external_rider_phone,
+        external_rider_payout_amount,
+        external_rider_payout_method,
+        external_rider_payout_status,
         scheduled_delivery_at: activeSched?.scheduled_delivery_at || ord.scheduled_delivery_at
       }
     })
-  }, [serverOrders, logisticsDeliveries, storePickups, packagingQueue, scheduledOrders])
+  }, [serverOrders, logisticsDeliveries, externalThirdPartyOrders, storePickups, packagingQueue, scheduledOrders])
 
   // KPIs powered authoritatively by PostgreSQL aggregate RPC across all 11,000+ orders
   const totalOrdersCount = kpiSummary.total_orders
@@ -1051,19 +1171,37 @@ export const WebsiteOrdersPage: React.FC = () => {
     {
       key: 'actions',
       header: 'Actions',
-      defaultWidth: 140,
+      defaultWidth: 230,
       sortable: false,
-      accessor: (o) => (
-        <div className="flex items-center gap-2">
-          <TableActionButton
-            variant="outline"
-            onClick={() => handleOpenDetails(o)}
-            leftIcon={<Eye className="w-3.5 h-3.5" />}
-          >
-            Details
-          </TableActionButton>
-        </div>
-      )
+      accessor: (o) => {
+        const canPack =
+          hasPermission('perm_packout') &&
+          o.payment_status === 'paid' &&
+          (o.fulfillment_status === 'packaging' || o.fulfillment_status === 'in_intake')
+        const isPickup = isStorePickupOrder(o)
+        const ref = getCanonicalOrderRef(o) || o.order_ref
+        return (
+          <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+            <TableActionButton
+              variant="outline"
+              onClick={() => handleOpenDetails(o)}
+              leftIcon={<Eye className="w-3.5 h-3.5" />}
+            >
+              Details
+            </TableActionButton>
+            {canPack && (
+              <TableActionButton
+                variant="primary"
+                disabled={packingOrderRef === ref}
+                onClick={() => handleQuickPackOrder(o)}
+                leftIcon={isPickup ? <ShoppingBag className="w-3.5 h-3.5" /> : <Package className="w-3.5 h-3.5" />}
+              >
+                {packingOrderRef === ref ? 'Packing...' : isPickup ? 'Pack to Pickup' : 'Pack & Dispatch'}
+              </TableActionButton>
+            )}
+          </div>
+        )
+      }
     }
   ]
 
@@ -1404,50 +1542,172 @@ export const WebsiteOrdersPage: React.FC = () => {
           title={`Order Details: ${selectedOrder.order_ref}`}
           description="Detailed customer information, ordered product breakdown, and real-time fulfillment timeline."
           maxWidth="2xl"
-          footer={
-            <div className="flex items-center justify-between w-full">
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => setIsDetailsModalOpen(false)}
-              >
-                Close
-              </Button>
-              <div className="flex items-center gap-2">
-                {/* Only allow scheduling / rescheduling for orders that are not already out for delivery or delivered */}
-                {hasPermission('perm_orders_status') && selectedOrder.fulfillment_status !== 'in_transit' && selectedOrder.fulfillment_status !== 'delivered' && (
-                  <Button
-                    variant="outline"
-                    size="md"
-                    onClick={() => {
-                      const initialDate = selectedOrder.scheduled_delivery_at
-                        ? selectedOrder.scheduled_delivery_at.split('T')[0].split(' ')[0]
-                        : new Date().toISOString().split('T')[0]
-                      const initialTime = selectedOrder.scheduled_delivery_at && selectedOrder.scheduled_delivery_at.includes(':')
-                        ? (selectedOrder.scheduled_delivery_at.split(' ')[1] || '12:00').substring(0, 5)
-                        : '12:00'
-                      setRescheduleDate(initialDate)
-                      setRescheduleTime(initialTime)
-                      setRescheduleDateTime(`${initialDate} ${initialTime}`)
-                      setRescheduleNotes(cleanOrderNotes(selectedOrder.notes) || '')
-                      setIsRescheduleModalOpen(true)
-                    }}
-                    leftIcon={<Calendar className="w-3.5 h-3.5 text-zinc-500" />}
-                  >
-                    {selectedOrder.scheduled_delivery_at ? 'Reschedule Delivery' : 'Schedule for Later'}
-                  </Button>
-                )}
+          footer={(() => {
+            const canShowTransfer =
+              canTransferExternal3P &&
+              selectedOrder.fulfillment_status !== 'delivered' &&
+              selectedOrder.payment_status !== 'refunded' &&
+              selectedOrder.rider_type !== 'external_third_party' &&
+              !isStorePickupOrder(selectedOrder)
+
+            const canPackOrder =
+              hasPermission('perm_packout') &&
+              selectedOrder.payment_status === 'paid' &&
+              (selectedOrder.fulfillment_status === 'packaging' || selectedOrder.fulfillment_status === 'in_intake')
+
+            const canScheduleOrder =
+              hasPermission('perm_orders_status') &&
+              selectedOrder.fulfillment_status !== 'in_transit' &&
+              selectedOrder.fulfillment_status !== 'delivered'
+
+            const secondaryActions: ActionMenuItem[] = []
+            if (canScheduleOrder) {
+              secondaryActions.push({
+                id: 'schedule-order',
+                label: selectedOrder.scheduled_delivery_at ? 'Reschedule Delivery' : 'Schedule for Later',
+                description: selectedOrder.scheduled_delivery_at
+                  ? 'Change the planned delivery window'
+                  : 'Move this order to a scheduled delivery slot',
+                icon: <Calendar className="w-4 h-4 text-kumo-subtle" />,
+                onClick: () => {
+                  const initialDate = selectedOrder.scheduled_delivery_at
+                    ? selectedOrder.scheduled_delivery_at.split('T')[0].split(' ')[0]
+                    : new Date().toISOString().split('T')[0]
+                  const initialTime =
+                    selectedOrder.scheduled_delivery_at && selectedOrder.scheduled_delivery_at.includes(':')
+                      ? (selectedOrder.scheduled_delivery_at.split(' ')[1] || '12:00').substring(0, 5)
+                      : '12:00'
+                  setRescheduleDate(initialDate)
+                  setRescheduleTime(initialTime)
+                  setRescheduleDateTime(`${initialDate} ${initialTime}`)
+                  setRescheduleNotes(cleanOrderNotes(selectedOrder.notes) || '')
+                  setIsRescheduleModalOpen(true)
+                },
+              })
+            }
+
+            if (isSuperAdmin && canBackfillAssignedOrder(currentAccount, selectedOrder)) {
+              secondaryActions.push({
+                id: 'super-admin-backfill-delivered',
+                label: 'Backfill Historical Delivery Date',
+                description: 'Super Admin only — stamp delivered date & time to a historical day',
+                icon: <CalendarClock className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />,
+                onClick: () => {
+                  const canonicalRef = getCanonicalOrderRef(selectedOrder) || selectedOrder.order_ref
+                  setBackfillOrderModalTarget({
+                    orderRef: canonicalRef,
+                    modalTarget: {
+                      orderRef: canonicalRef,
+                      customerName: selectedOrder.customer_name,
+                      currentStatus: selectedOrder.fulfillment_status,
+                      assignedRider: selectedOrder.rider_name,
+                      assignedRiderId:
+                        (selectedOrder as any).rider_id != null
+                          ? Number((selectedOrder as any).rider_id)
+                          : null,
+                      riderType: selectedOrder.rider_type,
+                      defaultDate:
+                        selectedOrder.scheduled_delivery_at ||
+                        (selectedOrder as any).delivered_at ||
+                        undefined,
+                    },
+                  })
+                },
+              })
+            }
+
+            if (canShowTransfer) {
+              secondaryActions.push(
+                {
+                  id: 'transfer-store-pickup',
+                  label: 'Transfer to Store Pickup',
+                  description:
+                    selectedOrder.delivery_fee > 0
+                      ? `Move to Store Pickup Counter (${formatNaira(selectedOrder.delivery_fee)} paid fee logged)`
+                      : 'Move free-delivery order (₦0) to Store Pickup Counter',
+                  icon: <Store className="w-4 h-4 text-kumo-strong" />,
+                  onClick: () => {
+                    setTransferTarget('store_pickup')
+                    setTransferReasonInput('')
+                    setIsTransferModalOpen(true)
+                  },
+                },
+                {
+                  id: 'transfer-external-3p',
+                  label: 'Transfer to External 3P',
+                  description:
+                    selectedOrder.delivery_fee > 0
+                      ? `Customer sending own rider — pay out ${formatNaira(selectedOrder.delivery_fee)}`
+                      : 'Only needed when customer paid a delivery fee (> ₦0)',
+                  disabled: Number(selectedOrder.delivery_fee) <= 0,
+                  icon: <Truck className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+                  onClick: () => {
+                    setTransferTarget('external_third_party')
+                    setTransferReasonInput('')
+                    setIsTransferModalOpen(true)
+                  },
+                }
+              )
+            }
+
+            const isPackingSelected =
+              packingOrderRef === (getCanonicalOrderRef(selectedOrder) || selectedOrder.order_ref)
+
+            return (
+              <div className="flex items-center justify-between gap-3 w-full">
                 <Button
-                  variant="primary"
-                  size="md"
-                  onClick={() => printOrderReceipt(selectedOrder)}
-                  leftIcon={<Printer className="w-3.5 h-3.5" />}
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setIsDetailsModalOpen(false)}
                 >
-                  Print Receipt
+                  Close
                 </Button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  {secondaryActions.length > 0 && (
+                    <ActionMenu
+                      label="Actions"
+                      size="sm"
+                      variant="outline"
+                      align="right"
+                      items={secondaryActions}
+                    />
+                  )}
+
+                  <Button
+                    variant={canPackOrder ? 'outline' : 'primary'}
+                    size="sm"
+                    onClick={() => printOrderReceipt(selectedOrder)}
+                    leftIcon={<Printer className="w-3.5 h-3.5" />}
+                  >
+                    Print Receipt
+                  </Button>
+
+                  {canPackOrder && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={isPackingSelected}
+                      onClick={() => handleQuickPackOrder(selectedOrder)}
+                      leftIcon={
+                        isStorePickupOrder(selectedOrder) ? (
+                          <ShoppingBag className="w-3.5 h-3.5" />
+                        ) : (
+                          <Package className="w-3.5 h-3.5" />
+                        )
+                      }
+                    >
+                      {isPackingSelected
+                        ? 'Sending...'
+                        : isStorePickupOrder(selectedOrder)
+                          ? 'Pack to Pickup Counter'
+                          : 'Pack & Send to Dispatch'}
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
-          }
+            )
+          })()}
         >
           {(() => {
             const selectedOrderNotes = parseOrderNotes(selectedOrder.notes)
@@ -1568,6 +1828,12 @@ export const WebsiteOrdersPage: React.FC = () => {
                     </div>
                   )}
                   <div className="flex items-start text-[13px]">
+                    <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Delivery Zone</span>
+                    <span className="text-zinc-900 dark:text-zinc-100 font-medium">
+                      {selectedOrder.delivery_zone || 'Unspecified'}
+                    </span>
+                  </div>
+                  <div className="flex items-start text-[13px]">
                     <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Delivery Address</span>
                     <span className="flex-1 text-zinc-900 dark:text-zinc-100 font-medium block leading-snug">{selectedOrder.address}</span>
                   </div>
@@ -1589,9 +1855,18 @@ export const WebsiteOrdersPage: React.FC = () => {
                   </div>
                   <div className="flex items-start text-[13px]">
                     <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Assigned Courier</span>
-                    <span className="text-zinc-900 dark:text-zinc-100 font-medium">
-                      {selectedOrder.rider_name}
-                    </span>
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-zinc-900 dark:text-zinc-100 font-medium">
+                        {selectedOrder.rider_name}
+                      </span>
+                      {selectedOrder.rider_type === 'external_third_party' && (
+                        <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                          {selectedOrder.external_rider_status === 'collected'
+                            ? `External Third Party · Paid out ${formatNaira(selectedOrder.external_rider_payout_amount || 0)}${selectedOrder.external_rider_phone ? ` (${selectedOrder.external_rider_phone})` : ''}`
+                            : `External Third Party · Pending Payout ${formatNaira(selectedOrder.external_rider_payout_amount ?? selectedOrder.delivery_fee)}`}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1647,17 +1922,52 @@ export const WebsiteOrdersPage: React.FC = () => {
                 </div>
 
                 <div className="space-y-2.5 pt-1">
-                  <div className="flex items-start text-[13px]">
-                    <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Meals Subtotal</span>
-                    <span className="text-zinc-900 dark:text-zinc-100 font-mono font-medium">
-                      {formatNaira(Math.max(0, selectedOrder.total_amount - selectedOrder.delivery_fee))}
-                    </span>
-                  </div>
+                  {(() => {
+                    const vatAmount = getOrderVatAmount(selectedOrder)
+                    const discountAmount = Number(selectedOrder.coupon_discount) || 0
+                    const mealsSubtotal = Math.max(
+                      0,
+                      selectedOrder.total_amount - selectedOrder.delivery_fee - vatAmount + discountAmount
+                    )
+                    return (
+                      <>
+                        <div className="flex items-start text-[13px]">
+                          <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Meals Subtotal</span>
+                          <span className="text-zinc-900 dark:text-zinc-100 font-mono font-medium">
+                            {formatNaira(mealsSubtotal)}
+                          </span>
+                        </div>
+                        {discountAmount > 0 && (
+                          <div className="flex items-start text-[13px]">
+                            <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Discount</span>
+                            <span className="text-emerald-700 dark:text-emerald-400 font-mono font-medium">
+                              −{formatNaira(discountAmount)}
+                            </span>
+                          </div>
+                        )}
+                        {vatAmount > 0 && (
+                          <div className="flex items-start text-[13px]">
+                            <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Tax / Service Fee</span>
+                            <span className="text-zinc-900 dark:text-zinc-100 font-mono font-medium">
+                              {formatNaira(vatAmount)}
+                            </span>
+                          </div>
+                        )}
+                      </>
+                    )
+                  })()}
                   <div className="flex items-start text-[13px]">
                     <span className="w-36 sm:w-44 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Delivery Fee</span>
-                    <span className="text-zinc-900 dark:text-zinc-100 font-mono font-medium">
-                      {selectedOrder.delivery_fee > 0 ? formatNaira(selectedOrder.delivery_fee) : 'Free Delivery'}
-                    </span>
+                    <div className="flex flex-col">
+                      <span className="text-zinc-900 dark:text-zinc-100 font-mono font-medium">
+                        {selectedOrder.delivery_fee > 0 ? formatNaira(selectedOrder.delivery_fee) : 'Free Delivery'}
+                      </span>
+                      {isSubsidizedDeliveryPromoOrder(selectedOrder) && (
+                        <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          Promo Covered — Rider zone fee: {formatNaira(getEffectiveRiderDeliveryFee(selectedOrder))}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-start text-[14px] pt-2 border-t border-zinc-200 dark:border-zinc-800">
                     <span className="w-36 sm:w-44 shrink-0 text-zinc-900 dark:text-zinc-100 font-semibold">Total Amount</span>
@@ -1794,6 +2104,106 @@ export const WebsiteOrdersPage: React.FC = () => {
             />
           </form>
         </Dialog>
+      )}
+
+      {/* External Third Party / Store Pickup Conversion Modal */}
+      {selectedOrder && isTransferModalOpen && (
+        <Dialog
+          isOpen={true}
+          onClose={() => !isSubmittingTransfer && setIsTransferModalOpen(false)}
+          title={
+            transferTarget === 'external_third_party'
+              ? `Transfer to External Third Party: ${selectedOrder.order_ref}`
+              : `Transfer to Store Pickup: ${selectedOrder.order_ref}`
+          }
+          description={
+            transferTarget === 'external_third_party'
+              ? "Move this order to External Third Party so counter staff pay out the customer's paid delivery fee to their own rider."
+              : Number(selectedOrder.delivery_fee) > 0
+                ? 'Move this order directly to the Store Pickup Counter for collection (₦0 rider payout — paid delivery fee is recorded in audit notes).'
+                : 'Free delivery order (₦0 paid) — move to Store Pickup Counter for collection by the rider sent by the customer.'
+          }
+          maxWidth="md"
+          footer={
+            <div className="flex items-center justify-between w-full">
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => setIsTransferModalOpen(false)}
+                disabled={isSubmittingTransfer}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                type="submit"
+                form="order-transfer-external-form"
+                disabled={isSubmittingTransfer}
+              >
+                {isSubmittingTransfer
+                  ? 'Updating...'
+                  : transferTarget === 'external_third_party'
+                    ? 'Confirm Transfer to External 3P'
+                    : 'Confirm Transfer to Store Pickup'}
+              </Button>
+            </div>
+          }
+        >
+          <form
+            id="order-transfer-external-form"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              setIsSubmittingTransfer(true)
+              const ok = transferTarget === 'external_third_party'
+                ? await transferOrderToExternalThirdParty(selectedOrder.order_ref, transferReasonInput)
+                : await convertOrderToStorePickup(selectedOrder.order_ref, transferReasonInput)
+              setIsSubmittingTransfer(false)
+              if (ok) {
+                setIsTransferModalOpen(false)
+                setIsDetailsModalOpen(false)
+                fetchPage()
+              }
+            }}
+            className="space-y-3.5 text-xs"
+          >
+            <div className="p-3 rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-1">
+              <div>
+                Customer: <strong>{selectedOrder.customer_name}</strong> ({selectedOrder.phone})
+              </div>
+              <div>
+                Paid Delivery Fee: <strong className="font-mono">{formatNaira(selectedOrder.delivery_fee)}</strong>
+              </div>
+              {transferTarget === 'store_pickup' && Number(selectedOrder.delivery_fee) > 0 && (
+                <div className="text-kumo-subtle pt-0.5">
+                  Store Pickup transfer sets rider payout to <strong className="font-mono">₦0</strong> and preserves this paid fee in order notes.
+                </div>
+              )}
+            </div>
+            <Input
+              label="Reason / Customer Request Note (Optional)"
+              value={transferReasonInput}
+              onChange={(e) => setTransferReasonInput(e.target.value)}
+              placeholder="e.g. Customer arranged own dispatch rider"
+            />
+          </form>
+        </Dialog>
+      )}
+
+      {isSuperAdmin && (
+        <BackfillDeliveredModal
+          isOpen={Boolean(backfillOrderModalTarget)}
+          target={backfillOrderModalTarget?.modalTarget || null}
+          onClose={() => setBackfillOrderModalTarget(null)}
+          onSubmit={async (payload) => {
+            if (!backfillOrderModalTarget) return false
+            const ok = await backfillAssignedOrderDelivered(backfillOrderModalTarget.orderRef, payload)
+            if (!ok) return false
+            fetchKpis()
+            fetchPage()
+            return true
+          }}
+        />
       )}
     </div>
   )

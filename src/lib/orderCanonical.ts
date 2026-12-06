@@ -127,4 +127,112 @@ export function getEffectiveRiderDeliveryFee(order: any, fallback = 3000): numbe
   return fallback
 }
 
+/**
+ * Cross-browser timestamp parser safe in Safari/WebKit, Chrome, and Node.
+ * Normalizes space-separated timestamps ("2026-12-02 08:00:00"), 12-hour strings
+ * ("2026-12-02 12:00 PM"), and bare dates ("2026-12-02") to Lagos UTC+1 ISO-8601.
+ */
+export function parseOpsTimestamp(raw?: string | null): number {
+  if (!raw || typeof raw !== 'string') return NaN
+  const s = raw.trim()
+  if (!s) return NaN
+
+  // Bare date "YYYY-MM-DD" -> 08:00 AM Lagos opening time
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return Date.parse(`${s}T08:00:00+01:00`)
+  }
+
+  // "YYYY-MM-DD H:MM AM/PM" or "YYYY-MM-DD HH:MM:SS AM/PM"
+  const ampmMatch = s.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)$/i)
+  if (ampmMatch) {
+    const [, datePart, rawH, min, sec = '00', mer] = ampmMatch
+    let h = Number(rawH)
+    const isPm = mer.toUpperCase() === 'PM'
+    if (isPm && h < 12) h += 12
+    if (!isPm && h === 12) h = 0
+    return Date.parse(`${datePart}T${String(h).padStart(2, '0')}:${min}:${sec}+01:00`)
+  }
+
+  // Space-separated "YYYY-MM-DD HH:MM(:SS)" -> Safari-safe ISO with Lagos offset if no tz present
+  const spaceMatch = s.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)(.*)$/)
+  if (spaceMatch) {
+    const [, datePart, timePart, tzRest] = spaceMatch
+    const normalizedTime = timePart.length === 5 ? `${timePart}:00` : timePart
+    const trimmedTz = (tzRest || '').trim()
+    if (!trimmedTz) {
+      return Date.parse(`${datePart}T${normalizedTime}+01:00`)
+    }
+    return Date.parse(`${datePart}T${normalizedTime}${trimmedTz.replace(/\s+/g, '')}`)
+  }
+
+  return Date.parse(s)
+}
+
+/**
+ * Authoritative Website Order fulfillment stage resolver aligned between
+ * SmokeyOpsContext hydration and WebsiteOrdersPage server pagination.
+ */
+export function deriveWebsiteOrderFulfillmentStatus(
+  raw: any
+): 'in_intake' | 'packaging' | 'ready_for_dispatch' | 'in_transit' | 'delivered' {
+  if (!raw) return 'in_intake'
+  const delivStatus = String(raw.delivery_status || '').toLowerCase().trim()
+  const pkgStatus = String(raw.packaging_status || '').toLowerCase().trim()
+  const orderStatus = String(raw.status || '').toLowerCase().trim()
+  const rawRider = String(raw.rider_name || '').trim()
+  const hasRider = Boolean(
+    rawRider &&
+    rawRider !== 'Unassigned' &&
+    rawRider !== 'Pending Rider' &&
+    rawRider !== 'Dispatched Courier'
+  )
+
+  if (
+    Boolean(raw.delivered_at) ||
+    delivStatus.includes('deliver') ||
+    delivStatus === 'collected' ||
+    orderStatus === 'delivered'
+  ) {
+    return 'delivered'
+  }
+
+  if (
+    hasRider &&
+    (Boolean(raw.pickup_at) ||
+      delivStatus.includes('transit') ||
+      delivStatus.includes('out_for_delivery') ||
+      delivStatus.includes('on_road'))
+  ) {
+    return 'in_transit'
+  }
+
+  if (
+    pkgStatus === 'packaged' ||
+    Boolean(raw.packaged_at) ||
+    delivStatus.includes('ready for dispatch') ||
+    delivStatus.includes('ready for pickup') ||
+    delivStatus.includes('ready_for_dispatch') ||
+    delivStatus.includes('ready_for_pickup') ||
+    delivStatus === 'packaged' ||
+    (delivStatus.includes('assigned') && hasRider) ||
+    hasRider
+  ) {
+    return 'ready_for_dispatch'
+  }
+
+  if (
+    pkgStatus === 'in_packaging' ||
+    delivStatus.includes('in packaging') ||
+    delivStatus.includes('pack') ||
+    orderStatus === 'processing' ||
+    delivStatus.includes('reschedul') ||
+    delivStatus.includes('schedul')
+  ) {
+    return 'packaging'
+  }
+
+  return 'in_intake'
+}
+
+
 

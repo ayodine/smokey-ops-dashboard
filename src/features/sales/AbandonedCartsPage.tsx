@@ -12,6 +12,8 @@ import { supabase } from '@/lib/supabase'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { formatNaira, formatDate } from '@/lib/utils'
 import { parseCartSessionAttribution } from '@/lib/cartAttribution'
+import { type DateRange } from '@/components/ui/DateRangePicker'
+import { resolveDateRangeBounds, formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import {
   ShoppingCart,
   TrendingDown,
@@ -110,18 +112,24 @@ export const AbandonedCartsPage: React.FC = () => {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
   const [perPage, setPerPage] = useState(25)
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
   const [selectedSession, setSelectedSession] = useState<CartSession | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
+
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
 
   const fetchData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true)
     else setLoading(true)
 
     try {
+      const bounds = resolveDateRangeBounds(dateRange)
+
       // 1. Fetch KPI Stats
       const { data: statsData, error: statsError } = await supabase.rpc('get_abandoned_cart_stats', {
-        p_start: null,
-        p_end: null
+        p_start: bounds?.fromIso ?? null,
+        p_end: bounds?.toIso ?? null
       })
 
       if (!statsError && statsData) {
@@ -131,8 +139,8 @@ export const AbandonedCartsPage: React.FC = () => {
       // 2. Fetch Paginated Records via RPC
       const offset = (page - 1) * perPage
       const { data: listData, error: listError } = await supabase.rpc('get_abandoned_cart_list', {
-        p_start: null,
-        p_end: null,
+        p_start: bounds?.fromIso ?? null,
+        p_end: bounds?.toIso ?? null,
         p_filter: activeTab,
         p_search: search || null,
         p_limit: perPage,
@@ -161,6 +169,13 @@ export const AbandonedCartsPage: React.FC = () => {
         query = query.eq('stage', activeTab)
       }
 
+      if (bounds?.fromIso) {
+        query = query.gte('last_active_at', bounds.fromIso)
+      }
+      if (bounds?.toIso) {
+        query = query.lte('last_active_at', bounds.toIso)
+      }
+
       if (search && search.trim()) {
         const s = search.trim()
         query = query.or(`customer_name.ilike.%${s}%,customer_phone.ilike.%${s}%,customer_email.ilike.%${s}%,session_id.ilike.%${s}%`)
@@ -187,7 +202,7 @@ export const AbandonedCartsPage: React.FC = () => {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [activeTab, sourceFilter, search, page, perPage, showToast])
+  }, [activeTab, sourceFilter, search, page, perPage, dateRange, showToast])
 
   useEffect(() => {
     fetchData()
@@ -444,7 +459,7 @@ export const AbandonedCartsPage: React.FC = () => {
         <MetricCard
           title="Lost Revenue"
           value={loading ? '...' : formatNaira(stats.lost_revenue)}
-          description="Potential cart gross uncollected"
+          description={`Potential cart gross uncollected${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<TrendingDown className="w-4 h-4 text-rose-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Restricted Revenue"
@@ -452,7 +467,7 @@ export const AbandonedCartsPage: React.FC = () => {
         <MetricCard
           title="Abandonment Rate"
           value={loading ? '...' : `${stats.abandonment_rate}%`}
-          description={`${stats.abandoned_sessions} abandoned of ${stats.total_sessions}`}
+          description={`${stats.abandoned_sessions} abandoned of ${stats.total_sessions}${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<ShoppingCart className="w-4 h-4 text-amber-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Restricted Metric"
@@ -460,7 +475,7 @@ export const AbandonedCartsPage: React.FC = () => {
         <MetricCard
           title="Recoverable Leads"
           value={loading ? '...' : stats.recoverable_count}
-          description="Carts with phone / email captured"
+          description={`Carts with phone / email captured${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Phone className="w-4 h-4 text-blue-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Restricted Metric"
@@ -468,7 +483,7 @@ export const AbandonedCartsPage: React.FC = () => {
         <MetricCard
           title="Recovered Revenue"
           value={loading ? '...' : formatNaira(stats.recovered_revenue)}
-          description={`${stats.recovered_count} recovered orders`}
+          description={`${stats.recovered_count} recovered orders${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CheckCircle2 className="w-4 h-4 text-emerald-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Restricted Metric"
@@ -480,10 +495,10 @@ export const AbandonedCartsPage: React.FC = () => {
         <div className="flex items-center justify-between mb-3.5">
           <div className="space-y-0.5">
             <h3 className="text-[13px] font-medium text-kumo-strong tracking-normal">
-              Checkout Funnel Progression
+              Checkout Funnel Progression{isDateFiltered ? ` (${periodLabel})` : ''}
             </h3>
             <p className="text-[11px] text-kumo-subtle/80">
-              Visitor transition from cart initialization to verified storefront payment settlement.
+              Visitor transition from cart initialization to verified storefront payment settlement{isDateFiltered ? ` • ${periodLabel}` : ''}.
             </p>
           </div>
         </div>
@@ -544,6 +559,12 @@ export const AbandonedCartsPage: React.FC = () => {
         tableId="abandoned_carts_table"
         exportFilename="abandoned_carts.csv"
         searchable={true}
+        dateRange={dateRange}
+        externalDateFilter={true}
+        onDateRangeChange={(range) => {
+          setDateRange(range)
+          setPage(1)
+        }}
         onSearchChange={(q) => {
           setSearch(q)
           setPage(1)

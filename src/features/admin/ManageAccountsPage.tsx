@@ -112,6 +112,7 @@ const ACTION_TO_PAGE_VIEW_PERMISSION: Record<string, string> = {
   'Staff Shift Assignments': 'View In-House Riders Page',
   'Verify Collector & Complete Pickup Handover': 'View Store Pickup Counter Page',
   'Book 3PL Couriers & Verify Surge Fee Evidence': 'View Third-Party Delivery Page',
+  'Transfer Orders & Disburse External Rider Payouts': 'View External Third Party Page',
   'Rider: Accept Dispatches & Start Transit': 'Access Mobile Rider Portal (My Trips)',
   'Rider: Confirm Customer Drop-off Handover': 'Access Mobile Rider Portal (My Trips)',
   'Rider: View Wallet & Earnings Ledger': 'Access Mobile Rider Portal (My Trips)',
@@ -470,6 +471,13 @@ const OPERATIONAL_CATEGORY_PRESETS: Record<string, { label: string; permLabels: 
       ]
     },
     {
+      label: 'External Third Party Only',
+      permLabels: [
+        'View External Third Party Page',
+        'Transfer Orders & Disburse External Rider Payouts'
+      ]
+    },
+    {
       label: 'Mobile Rider App',
       permLabels: [
         'Access Mobile Rider Portal (My Trips)',
@@ -486,7 +494,8 @@ const OPERATIONAL_CATEGORY_PRESETS: Record<string, { label: string; permLabels: 
         'View Delivery Zones Page',
         'View In-House Riders Page',
         'View Store Pickup Counter Page',
-        'View Third-Party Delivery Page'
+        'View Third-Party Delivery Page',
+        'View External Third Party Page'
       ]
     }
   ],
@@ -1412,6 +1421,19 @@ export const ManageAccountsPage: React.FC = () => {
             description: 'Book 3PL riders, upload/verify booking fee screenshots, and approve/reject surge fee variances.'
           },
           {
+            id: 'perm_external_3pl_view',
+            label: 'View External Third Party Page',
+            category: 'Logistics',
+            pageRoute: '/logistics/external-third-party',
+            description: 'Access /logistics/external-third-party to track orders collected by customer-arranged riders and payout audit logs.'
+          },
+          {
+            id: 'perm_external_3pl_manage',
+            label: 'Transfer Orders & Disburse External Rider Payouts',
+            category: 'Logistics',
+            description: 'Transfer paid-delivery orders to External Third Party, complete counter handover & delivery fee payouts, or convert free-delivery orders to Store Pickup.'
+          },
+          {
             id: 'perm_rider_portal_view',
             label: 'Access Mobile Rider Portal (My Trips)',
             category: 'Logistics',
@@ -2203,7 +2225,7 @@ export const ManageAccountsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Card 4: Delivery Fleet & Driver Details (Rider Only) */}
+          {/* Card 4: Delivery Fleet & Rider Details (Rider Only) */}
           {profileRole === 'rider' && (
             <div className="border border-kumo-line rounded-2xl bg-kumo-base overflow-hidden shadow-xs animate-in fade-in">
               <div className="p-4 sm:p-5 border-b border-kumo-line bg-kumo-canvas/40 flex items-center justify-between">
@@ -2212,7 +2234,7 @@ export const ManageAccountsPage: React.FC = () => {
                     <Bike className="w-4 h-4" />
                   </div>
                   <div>
-                    <h3 className="text-[16px] font-semibold text-kumo-strong">Delivery Fleet & Driver Details</h3>
+                    <h3 className="text-[16px] font-semibold text-kumo-strong">Delivery Fleet &amp; Rider Details</h3>
                     <p className="text-[13px] text-kumo-subtle">Assigned vehicle specifications, driver's license, and cash float limit</p>
                   </div>
                 </div>

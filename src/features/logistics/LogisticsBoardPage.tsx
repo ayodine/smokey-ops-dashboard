@@ -1,11 +1,22 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
-import { useSmokeyOps } from '@/context/SmokeyOpsContext'
+import { useSmokeyOps, isRootSuperAdmin } from '@/context/SmokeyOpsContext'
 import { LogisticsDelivery } from '@/lib/smokeyData'
+import {
+  canBackfillAssignedOrder,
+  validateBackfillDeliveryInput,
+  resolveHistoricalOrderDateYMD,
+  toLagosDateYMD,
+  buildLagosIsoTimestamp,
+} from '@/lib/backfillDelivery'
+import { BackfillDeliveredModal, type BackfillModalTarget } from './components/BackfillDeliveredModal'
+import { HistoricalBackfillSection } from './components/HistoricalBackfillSection'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
 import { StatusBadge, StatusPill } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { OrderLocationBanner } from '@/components/ui/OrderLocationBanner'
+import { ActionMenu, type ActionMenuItem } from '@/components/ui/ActionMenu'
 import { TableActionButton } from '@/components/ui/TableActionButton'
 import { PageHeader } from '@/components/ui/PageHeader'
 import { KumoTabs } from '@/components/ui/KumoTabs'
@@ -13,11 +24,14 @@ import { Dialog } from '@/components/ui/Dialog'
 import { Select } from '@/components/ui/Select'
 import { Input } from '@/components/ui/Input'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { Toggle } from '@/components/ui/Toggle'
 import { FileUpload } from '@/components/ui/FileUpload'
-import { type DateRange, isWithinDateRange, formatLocalDateToYMD } from '@/components/ui/DateRangePicker'
+import { type DateRange, isWithinDateRange } from '@/components/ui/DateRangePicker'
+import { resolveDateRangeBounds, formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { formatNaira, formatDate, parseOrderNotes } from '@/lib/utils'
 import { 
   Truck, 
+  Store,
   CheckCircle2, 
   Clock, 
   Navigation, 
@@ -34,9 +48,15 @@ import {
   ExternalLink,
   ZoomIn,
   ZoomOut,
-  Download
+  Download,
+  MessageCircle,
+  CalendarClock
 } from 'lucide-react'
 import { openImageSafe, downloadImage } from '@/lib/imageUtils'
+import { OrderAgeBadge, useNowTick } from '@/components/ui/OrderAgeBadge'
+import { CopyableText } from '@/components/ui/CopyableText'
+import { computeOrderSla } from '@/lib/orderSla'
+import { buildOutForDeliveryMessage, buildWhatsAppUrl } from '@/lib/whatsappTemplates'
 import { cn } from '@/lib/utils'
 import {
   getCanonicalOrderRef,
@@ -49,6 +69,7 @@ import {
 } from '@/lib/orderCanonical'
 import { OPS_FRESH_START_CUTOFF } from '@/context/SmokeyOpsContext'
 import { OrderQueries, OrderSyncManager, type OrderCursor, type AuthoritativeOrder } from '@/services/orders'
+import { useOrderSearchRedirect, useSyncedOrderSearchParam } from '@/hooks/useOrderSearchRedirect'
 
 function mapAuthoritativeToLogisticsDelivery(raw: AuthoritativeOrder, idx = 0): LogisticsDelivery {
   const items = Array.isArray(raw.order_items) && raw.order_items.length > 0
@@ -86,7 +107,11 @@ function mapAuthoritativeToLogisticsDelivery(raw: AuthoritativeOrder, idx = 0): 
     delivery_zone: raw.delivery_zone || null,
     customer_delivery_fee: Number(raw.delivery_fee) || 0,
     is_free_delivery_promo: isFreeDeliveryPromoOrder(raw),
-    dispatch_date: (raw.created_at || new Date().toISOString()).split('T')[0],
+    dispatch_date:
+      toLagosDateYMD(raw.delivered_at || raw.pickup_at || raw.scheduled_delivery_date || raw.created_at) ||
+      (raw.created_at || new Date().toISOString()).split('T')[0],
+    created_at: raw.created_at || null,
+    packaged_at: raw.packaged_at || null,
     pickup_at: raw.pickup_at || null,
     delivered_at: raw.delivered_at || null,
     fee_evidence_path: raw.fee_evidence_path || null,
@@ -104,11 +129,47 @@ export const LogisticsBoardPage: React.FC = () => {
     unassignRider,
     confirmRiderCollect,
     markDelivered,
-    hasPermission
+    backfillAssignedOrderDelivered,
+    backfillOrderDispatch,
+    transferOrderToExternalThirdParty,
+    convertOrderToStorePickup,
+    confirmPackagingOrder,
+    refreshWebsiteOrders,
+    showToast,
+    hasPermission,
+    currentAccount
   } = useSmokeyOps()
+  const isSuperAdmin = isRootSuperAdmin(currentAccount)
+  const [backfillTarget, setBackfillTarget] = useState<{ delivery: LogisticsDelivery; modalTarget: BackfillModalTarget } | null>(null)
+  const [assignCustomDateEnabled, setAssignCustomDateEnabled] = useState(false)
+  const [assignCustomDate, setAssignCustomDate] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' }))
+  const [assignCustomTime, setAssignCustomTime] = useState('18:00')
+  const [assignMarkDelivered, setAssignMarkDelivered] = useState(true)
+  const [assignBackfillReason, setAssignBackfillReason] = useState('')
+  const [assignBackfillError, setAssignBackfillError] = useState('')
+  const [isSubmittingAssign, setIsSubmittingAssign] = useState(false)
 
   const [activeTab, setActiveTab] = useState<'unassigned' | 'assigned'>('unassigned')
   const [activeSubTab, setActiveSubTab] = useState<'all' | 'in_transit' | 'delivered'>('all')
+  const [showOverdueOnly, setShowOverdueOnly] = useState(false)
+  const nowMs = useNowTick(30_000)
+
+  const sortedInternalRiders = useMemo(
+    () =>
+      [...riders].sort((a, b) => {
+        const aActive = a.status === 'active' ? 0 : 1
+        const bActive = b.status === 'active' ? 0 : 1
+        if (aActive !== bActive) return aActive - bActive
+        const tripDiff = (a.active_assignments || 0) - (b.active_assignments || 0)
+        if (tripDiff !== 0) return tripDiff
+        return a.rider_name.localeCompare(b.rider_name)
+      }),
+    [riders]
+  )
+
+  const [batchAssignTargets, setBatchAssignTargets] = useState<LogisticsDelivery[]>([])
+  const [batchRiderId, setBatchRiderId] = useState<number>(() => riders[0]?.rider_user_id || 513)
+  const [isBatchAssigning, setIsBatchAssigning] = useState(false)
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false)
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false)
   const [selectedDelivery, setSelectedDelivery] = useState<LogisticsDelivery | null>(null)
@@ -120,21 +181,26 @@ export const LogisticsBoardPage: React.FC = () => {
   }
 
   // Assign Form State
-  const [riderType, setRiderType] = useState<'internal' | 'third_party'>('internal')
+  const [riderType, setRiderType] = useState<'internal' | 'third_party' | 'external_third_party' | 'store_pickup'>('internal')
   const [internalRiderId, setInternalRiderId] = useState<number>(riders[0]?.rider_user_id || 513)
   const [thirdPartyName, setThirdPartyName] = useState<string>('Uber Connect')
   const [bookedFee, setBookedFee] = useState<number>(3500)
+  const [transferReason, setTransferReason] = useState<string>('')
   const [receiptImage, setReceiptImage] = useState<string | null>(null)
   const [receiptUploadError, setReceiptUploadError] = useState<string | null>(null)
   const [isLightboxOpen, setIsLightboxOpen] = useState(false)
   const [isImageZoomed, setIsImageZoomed] = useState(false)
 
-  const [dateRange, setDateRange] = useState<DateRange | null>(null)
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
+  const getBoardDeliveryDate = (d: LogisticsDelivery) => d.dispatch_date || d.pickup_at || d.delivered_at || ''
 
   // Search State with Full Historical Supabase Querying
-  const [searchQuery, setSearchQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useSyncedOrderSearchParam()
   const [backendDeliveries, setBackendDeliveries] = useState<LogisticsDelivery[]>([])
   const [isSearchingBackend, setIsSearchingBackend] = useState(false)
+  const [isRecoveringOrder, setIsRecoveringOrder] = useState(false)
 
   // Debounced Historical Backend Search for Deliveries
   useEffect(() => {
@@ -145,22 +211,26 @@ export const LogisticsBoardPage: React.FC = () => {
       return
     }
 
+    let cancelled = false
     const timer = setTimeout(async () => {
       setIsSearchingBackend(true)
       try {
         const result = await OrderQueries.getLogisticsQueue({ search: q }, undefined, 50)
         const mapped = result.items
-          .filter(o => !isStorePickupOrder(o))
+          .filter(o => !isStorePickupOrder(o) && o.rider_type !== 'external_third_party')
           .map(mapAuthoritativeToLogisticsDelivery)
-        setBackendDeliveries(mapped)
+        if (!cancelled) setBackendDeliveries(mapped)
       } catch (err) {
         console.warn('Backend search error in Logistics:', err)
       } finally {
-        setIsSearchingBackend(false)
+        if (!cancelled) setIsSearchingBackend(false)
       }
     }, 250)
 
-    return () => clearTimeout(timer)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [searchQuery])
 
   // Server-side pagination for delivered deliveries
@@ -172,10 +242,15 @@ export const LogisticsBoardPage: React.FC = () => {
   const fetchDeliveredPage = useCallback(async () => {
     if (activeSubTab !== 'delivered') return
     setIsDeliveredLoading(true)
-    const dateRangeFilter = dateRange && (dateRange.start || dateRange.end) ? {
-      from: dateRange.start ? formatLocalDateToYMD(dateRange.start) : undefined,
-      to: dateRange.end ? formatLocalDateToYMD(dateRange.end) : undefined
-    } : undefined
+    const bounds = resolveDateRangeBounds(dateRange)
+    const dateRangeFilter = bounds
+      ? {
+          from: bounds.fromYMD,
+          to: bounds.toYMD,
+          fromIso: bounds.fromIso,
+          toIso: bounds.toIso,
+        }
+      : undefined
     try {
       const res = await OrderQueries.getDeliveredOrdersPage({
         search: searchQuery.trim() || undefined,
@@ -184,7 +259,7 @@ export const LogisticsBoardPage: React.FC = () => {
         limit: 50
       })
       const mapped = res.items
-        .filter(o => !isStorePickupOrder(o))
+        .filter(o => !isStorePickupOrder(o) && o.rider_type !== 'external_third_party')
         .map(mapAuthoritativeToLogisticsDelivery)
       setServerDeliveredOrders(mapped)
       setDeliveredTotalCount(res.totalCount)
@@ -214,12 +289,14 @@ export const LogisticsBoardPage: React.FC = () => {
     return () => unsubscribe()
   }, [fetchDeliveredPage])
 
-  // Dynamic KPIs and Tables reflecting custom date range (strictly excluding Store Pickup orders)
+  // Dynamic KPIs and Tables reflecting custom date range (strictly excluding Store Pickup & External Third Party orders)
   const activeDeliveriesForKPI = useMemo(() => {
-    const dispatchable = logisticsDeliveries.filter(d => !isStorePickupOrder(d))
-    if (!dateRange) return dispatchable
-    return dispatchable.filter(d => isWithinDateRange(d.dispatch_date || d.pickup_at || d.delivered_at, dateRange))
-  }, [logisticsDeliveries, dateRange])
+    const dispatchable = logisticsDeliveries.filter(
+      d => !isStorePickupOrder(d) && d.rider_type !== 'external_third_party'
+    )
+    if (!isDateFiltered) return dispatchable
+    return dispatchable.filter(d => isWithinDateRange(getBoardDeliveryDate(d), dateRange))
+  }, [logisticsDeliveries, dateRange, isDateFiltered])
 
   const hasValidAssignedRider = (riderName?: string | null) => {
     const clean = (riderName || '').trim()
@@ -232,7 +309,7 @@ export const LogisticsBoardPage: React.FC = () => {
     [activeDeliveriesForKPI]
   )
 
-  // A delivery is in "assigned trips" ONLY if it is not pending AND has an actual driver/courier assigned!
+  // A delivery is in "assigned trips" ONLY if it is not pending AND has an actual rider/courier assigned!
   const activeDeliveries = useMemo(
     () => activeDeliveriesForKPI.filter(d => d.status !== 'pending' && hasValidAssignedRider(d.assigned_rider)),
     [activeDeliveriesForKPI]
@@ -318,15 +395,82 @@ export const LogisticsBoardPage: React.FC = () => {
   const deliveredTodayCount = activeDeliveriesForKPI.filter(d => d.status === 'delivered').length
   const totalFeesCollected = activeDeliveriesForKPI.reduce((acc, d) => acc + d.delivery_fee, 0)
 
-  const handleOpenAssign = (delivery: LogisticsDelivery) => {
+  const overdueUnassignedDeliveries = useMemo(
+    () =>
+      searchedUnassignedDeliveries.filter(
+        d => computeOrderSla(d.packaged_at || d.created_at || d.dispatch_date, 'dispatch_unassigned', nowMs)?.isOverdue
+      ),
+    [searchedUnassignedDeliveries, nowMs]
+  )
+
+  const overdueActiveDeliveries = useMemo(
+    () =>
+      searchedActiveDeliveries.filter(
+        d =>
+          d.status !== 'delivered' &&
+          d.status !== 'cancelled' &&
+          d.status !== 'failed' &&
+          computeOrderSla(d.pickup_at || d.packaged_at || d.created_at || d.dispatch_date, 'dispatch_transit', nowMs)?.isOverdue
+      ),
+    [searchedActiveDeliveries, nowMs]
+  )
+
+  const displayedUnassignedDeliveries =
+    showOverdueOnly && overdueUnassignedDeliveries.length > 0
+      ? overdueUnassignedDeliveries
+      : searchedUnassignedDeliveries
+
+  const displayedActiveDeliveries =
+    showOverdueOnly && activeSubTab !== 'delivered' && overdueActiveDeliveries.length > 0
+      ? overdueActiveDeliveries
+      : searchedActiveDeliveries
+
+  const currentTabMatchCount =
+    activeTab === 'unassigned'
+      ? searchedUnassignedDeliveries.length
+      : searchedActiveDeliveries.length
+
+  const {
+    diagnosticOrder: searchDiagnosticOrder,
+    resolution: orderRedirectResolution,
+    dismiss: dismissOrderRedirect,
+    clearFoundOrder: clearDiagnosticOrder,
+  } = useOrderSearchRedirect({
+    currentPage: 'dispatch_board',
+    searchQuery,
+    visibleMatchCount: currentTabMatchCount,
+    isDateFiltered,
+    currentTab: activeTab,
+    enabled: !isSearchingBackend && !isDeliveredLoading,
+  })
+
+  const handleOpenAssign = (
+    delivery: LogisticsDelivery,
+    initialMode: 'internal' | 'third_party' | 'external_third_party' | 'store_pickup' = 'internal'
+  ) => {
     setSelectedDelivery(delivery)
-    setRiderType('internal')
-    if (riders.length > 0) {
-      setInternalRiderId(riders[0].rider_user_id)
+    setRiderType(initialMode)
+    if (sortedInternalRiders.length > 0) {
+      setInternalRiderId(sortedInternalRiders[0].rider_user_id)
     }
     setBookedFee(delivery.delivery_fee)
+    setTransferReason('')
     setReceiptImage(null)
     setReceiptUploadError(null)
+    setAssignCustomDateEnabled(false)
+    setAssignCustomDate(
+      resolveHistoricalOrderDateYMD({
+        dispatch_date: delivery.dispatch_date,
+        pickup_at: delivery.pickup_at,
+        delivered_at: delivery.delivered_at,
+        created_at: delivery.created_at,
+      })
+    )
+    setAssignCustomTime('18:00')
+    setAssignMarkDelivered(true)
+    setAssignBackfillReason('')
+    setAssignBackfillError('')
+    setIsSubmittingAssign(false)
     setIsAssignModalOpen(true)
   }
 
@@ -334,8 +478,111 @@ export const LogisticsBoardPage: React.FC = () => {
     e.preventDefault()
     if (!selectedDelivery) return
 
-    if (riderType === 'third_party' && !receiptImage) {
+    if (riderType === 'store_pickup') {
+      const ok = await convertOrderToStorePickup(selectedDelivery.order_ref, transferReason)
+      if (ok) {
+        setIsAssignModalOpen(false)
+      }
+      return
+    }
+
+    if (riderType === 'third_party' && !receiptImage && !(isSuperAdmin && assignCustomDateEnabled)) {
       setReceiptUploadError('Receipt upload is compulsory for third-party rider assignment. Please upload the fare screenshot.')
+      return
+    }
+
+    if (
+      isSuperAdmin &&
+      assignCustomDateEnabled &&
+      (riderType === 'internal' || riderType === 'third_party' || riderType === 'external_third_party')
+    ) {
+      if (riderType === 'external_third_party' && (Number(selectedDelivery.customer_delivery_fee) || 0) <= 0) {
+        setAssignBackfillError('Customer paid ₦0 delivery on this order. External Third Party transfer requires a paid delivery fee.')
+        return
+      }
+
+      const match = riderType === 'internal'
+        ? riders.find(r => Number(r.rider_user_id) === Number(internalRiderId))
+        : null
+      const chosenRiderName = riderType === 'internal'
+        ? (match?.rider_name || 'Internal Rider')
+        : riderType === 'third_party'
+          ? thirdPartyName
+          : ''
+      const chosenRiderId = riderType === 'internal' ? Number(internalRiderId) : null
+
+      const validation = validateBackfillDeliveryInput({
+        deliveryDate: assignCustomDate,
+        deliveryTime: assignCustomTime,
+        dispatchMode: riderType,
+        riderName: chosenRiderName,
+        bookedFee: riderType === 'third_party' ? Number(bookedFee) : undefined,
+      })
+      if (!validation.valid) {
+        setAssignBackfillError(validation.error)
+        return
+      }
+
+      setAssignBackfillError('')
+      setIsSubmittingAssign(true)
+
+      const ok = await backfillOrderDispatch(
+        selectedDelivery.id,
+        {
+          backfillDate: validation.deliveryDate,
+          backfillTime: validation.deliveryTime,
+          dispatchMode: riderType,
+          markDelivered: riderType === 'external_third_party' ? false : assignMarkDelivered,
+          reason: assignBackfillReason.trim() || transferReason.trim(),
+          riderId: chosenRiderId,
+          riderName: chosenRiderName || null,
+          bookedFee: riderType === 'third_party' ? Number(bookedFee) : null,
+          feeEvidencePath: riderType === 'third_party' ? receiptImage : null,
+        },
+        selectedDelivery
+      )
+      setIsSubmittingAssign(false)
+
+      if (ok) {
+        const targetRef = getCanonicalOrderRef(selectedDelivery)
+        if (riderType === 'external_third_party') {
+          setBackendDeliveries(prev =>
+            prev.filter(item => item.id !== selectedDelivery.id && getCanonicalOrderRef(item) !== targetRef)
+          )
+        } else {
+          const lagosIso = buildLagosIsoTimestamp(validation.deliveryDate, validation.deliveryTime)
+          setBackendDeliveries(prev =>
+            prev.map(item =>
+              item.id === selectedDelivery.id || getCanonicalOrderRef(item) === targetRef
+                ? {
+                    ...item,
+                    status: assignMarkDelivered ? 'delivered' : 'in_transit',
+                    pickup_at: lagosIso,
+                    delivered_at: assignMarkDelivered ? lagosIso : null,
+                    dispatch_date: validation.deliveryDate,
+                    assigned_rider: chosenRiderName,
+                    assigned_rider_id: chosenRiderId ?? undefined,
+                    rider_type: riderType,
+                    third_party_provider: riderType === 'third_party' ? chosenRiderName : null,
+                    booked_fee: riderType === 'third_party' ? Number(bookedFee) : null,
+                    fee_evidence_path: riderType === 'third_party' ? (receiptImage || item.fee_evidence_path) : item.fee_evidence_path,
+                  }
+                : item
+            )
+          )
+          setActiveTab('assigned')
+        }
+        setIsAssignModalOpen(false)
+        refreshWebsiteOrders?.()
+      }
+      return
+    }
+
+    if (riderType === 'external_third_party') {
+      const ok = await transferOrderToExternalThirdParty(selectedDelivery.order_ref, transferReason)
+      if (ok) {
+        setIsAssignModalOpen(false)
+      }
       return
     }
 
@@ -364,7 +611,41 @@ export const LogisticsBoardPage: React.FC = () => {
     }
   }
 
-  const handleDriverCollect = async (delivery: LogisticsDelivery) => {
+  const handleOpenBatchAssign = (items: LogisticsDelivery[]) => {
+    if (!items || items.length === 0) return
+    if (sortedInternalRiders.length > 0) {
+      setBatchRiderId(sortedInternalRiders[0].rider_user_id)
+    }
+    setBatchAssignTargets(items)
+  }
+
+  const handleConfirmBatchAssign = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (batchAssignTargets.length === 0) return
+    const match = sortedInternalRiders.find(r => Number(r.rider_user_id) === Number(batchRiderId)) || sortedInternalRiders[0]
+    if (!match) return
+
+    setIsBatchAssigning(true)
+    let assignedCount = 0
+    for (const delivery of batchAssignTargets) {
+      const ok = await assignRider(delivery.id, 'internal', match.rider_name, Number(match.rider_user_id))
+      if (ok) assignedCount += 1
+    }
+    setIsBatchAssigning(false)
+    setBatchAssignTargets([])
+
+    showToast(
+      `Assigned ${assignedCount} of ${batchAssignTargets.length} selected order(s) to ${match.rider_name}.`,
+      assignedCount > 0 ? 'success' : 'error',
+      'Batch Rider Dispatch'
+    )
+    if (assignedCount > 0) {
+      setActiveTab('assigned')
+      setActiveSubTab('all')
+    }
+  }
+
+  const handleRiderCollect = async (delivery: LogisticsDelivery) => {
     const ok = await confirmRiderCollect(delivery.id, delivery)
     if (!ok) return
     const nowTime = new Date().toISOString().replace('T', ' ').substring(0, 19)
@@ -439,13 +720,56 @@ export const LogisticsBoardPage: React.FC = () => {
     }
   }
 
+  const buildTransferMenuItems = (
+    delivery: LogisticsDelivery,
+    closeDetailsFirst = false
+  ): ActionMenuItem[] => {
+    const customerPaidFee = Number(delivery.customer_delivery_fee) || 0
+    return [
+      {
+        id: 'transfer-store-pickup',
+        label: 'Transfer to Store Pickup',
+        description:
+          customerPaidFee > 0
+            ? `Move to Store Pickup Counter (${formatNaira(customerPaidFee)} paid fee logged)`
+            : 'Move free-delivery order (₦0) to Store Pickup Counter',
+        icon: <Store className="w-4 h-4 text-kumo-strong" />,
+        onClick: () => {
+          if (closeDetailsFirst) setIsDetailsModalOpen(false)
+          handleOpenAssign(delivery, 'store_pickup')
+        },
+      },
+      {
+        id: 'transfer-external-3p',
+        label: 'Transfer to External 3P',
+        description:
+          customerPaidFee > 0
+            ? `Customer sending own rider — pay out ${formatNaira(customerPaidFee)}`
+            : 'Only needed when customer paid a delivery fee (> ₦0)',
+        disabled: customerPaidFee <= 0,
+        icon: <Truck className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onClick: () => {
+          if (closeDetailsFirst) setIsDetailsModalOpen(false)
+          handleOpenAssign(delivery, 'external_third_party')
+        },
+      },
+    ]
+  }
+
   const unassignedColumns: ColumnDef<LogisticsDelivery>[] = [
     {
       key: 'order_ref',
       header: 'Order Ref',
       accessor: (d) => (
-        <div>
-          <span className="font-medium text-xs text-kumo-strong font-sans">{d.order_ref}</span>
+        <div className="space-y-1">
+          <CopyableText value={d.order_ref} label="Order Ref" className="font-medium text-xs text-kumo-strong font-sans" />
+          <div>
+            <OrderAgeBadge
+              timestamp={d.packaged_at || d.created_at || d.dispatch_date}
+              queue="dispatch_unassigned"
+              nowMs={nowMs}
+            />
+          </div>
           {d.decline_reason && (
             <div className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5 truncate max-w-[180px]" title={`Declined: ${d.decline_reason}`}>
               Returned: {d.decline_reason}
@@ -500,20 +824,30 @@ export const LogisticsBoardPage: React.FC = () => {
     {
       key: 'actions',
       header: 'Action',
-      defaultWidth: 160,
+      defaultWidth: 230,
       accessor: (d) => (
         <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
           {hasPermission('perm_queue_assign') ? (
-            <Tooltip content="Assign order to an in-house driver or courier">
-              <TableActionButton
-                variant="primary"
-                icon={<UserCheck />}
-                iconStrokeWidth={2}
-                onClick={() => handleOpenAssign(d)}
-              >
-                Assign Driver
-              </TableActionButton>
-            </Tooltip>
+            <>
+              <Tooltip content="Assign order to an in-house rider or courier">
+                <TableActionButton
+                  variant="primary"
+                  icon={<UserCheck />}
+                  iconStrokeWidth={2}
+                  onClick={() => handleOpenAssign(d, 'internal')}
+                >
+                  Assign Rider
+                </TableActionButton>
+              </Tooltip>
+              <ActionMenu
+                label="Transfer"
+                size="xs"
+                variant="outline"
+                align="right"
+                buttonClassName="px-3 font-semibold"
+                items={buildTransferMenuItems(d)}
+              />
+            </>
           ) : (
             <TableActionButton
               variant="outline"
@@ -531,7 +865,20 @@ export const LogisticsBoardPage: React.FC = () => {
     {
       key: 'order_ref',
       header: 'Order Ref',
-      accessor: (d) => <span className="font-medium text-xs text-kumo-strong font-sans">{d.order_ref}</span>,
+      accessor: (d) => (
+        <div className="space-y-1">
+          <CopyableText value={d.order_ref} label="Order Ref" className="font-medium text-xs text-kumo-strong font-sans" />
+          {d.status !== 'delivered' && d.status !== 'cancelled' && d.status !== 'failed' && (
+            <div>
+              <OrderAgeBadge
+                timestamp={d.pickup_at || d.packaged_at || d.created_at || d.dispatch_date}
+                queue="dispatch_transit"
+                nowMs={nowMs}
+              />
+            </div>
+          )}
+        </div>
+      ),
       sortValue: (d) => d.order_ref,
     },
     {
@@ -599,12 +946,12 @@ export const LogisticsBoardPage: React.FC = () => {
           {hasPermission('perm_queue_assign') ? (
             <>
               {d.status === 'assigned' && (
-                <Tooltip content="Confirm driver collected food from kitchen">
+                <Tooltip content="Confirm rider collected food from kitchen">
                   <TableActionButton
                     variant="outline"
-                    onClick={() => handleDriverCollect(d)}
+                    onClick={() => handleRiderCollect(d)}
                   >
-                    Driver Collect
+                    Rider Collect
                   </TableActionButton>
                 </Tooltip>
               )}
@@ -621,6 +968,64 @@ export const LogisticsBoardPage: React.FC = () => {
                   </TableActionButton>
                 </Tooltip>
               )}
+
+              {isSuperAdmin &&
+                canBackfillAssignedOrder(currentAccount, d) &&
+                (d.status === 'assigned' || d.status === 'in_transit' || d.status === 'out_for_delivery') && (
+                  <Tooltip content="Super Admin: Backfill historical delivery date & time">
+                    <TableActionButton
+                      variant="outline"
+                      icon={<CalendarClock />}
+                      iconStrokeWidth={2}
+                      onClick={() =>
+                        setBackfillTarget({
+                          delivery: d,
+                          modalTarget: {
+                            orderRef: d.order_ref,
+                            customerName: d.customer_name,
+                            currentStatus: d.status,
+                            assignedRider: d.assigned_rider,
+                            assignedRiderId: d.assigned_rider_id,
+                            riderType: d.rider_type,
+                            defaultDate: d.dispatch_date,
+                          },
+                        })
+                      }
+                    >
+                      Backfill Date
+                    </TableActionButton>
+                  </Tooltip>
+                )}
+
+              {(d.status === 'assigned' || d.status === 'in_transit' || d.status === 'out_for_delivery') &&
+                buildWhatsAppUrl(
+                  d.phone,
+                  buildOutForDeliveryMessage({
+                    customerName: d.customer_name,
+                    orderRef: d.order_ref,
+                    riderName: d.assigned_rider,
+                  })
+                ) && (
+                  <Tooltip content="Message customer on WhatsApp">
+                    <a
+                      href={
+                        buildWhatsAppUrl(
+                          d.phone,
+                          buildOutForDeliveryMessage({
+                            customerName: d.customer_name,
+                            orderRef: d.order_ref,
+                            riderName: d.assigned_rider,
+                          })
+                        )!
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-lg border border-kumo-line bg-kumo-surface hover:bg-kumo-control text-kumo-subtle hover:text-emerald-600 dark:hover:text-emerald-400 shadow-2xs transition-colors"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                    </a>
+                  </Tooltip>
+                )}
 
               {d.status === 'delivered' && (
                 <span className="text-xs text-kumo-subtle font-medium flex items-center gap-1 whitespace-nowrap shrink-0 px-2 font-sans">
@@ -653,31 +1058,50 @@ export const LogisticsBoardPage: React.FC = () => {
         <MetricCard
           title="Awaiting Assignment"
           value={unassignedDeliveries.length}
-          description="Packed & ready for pickup"
+          description={`Packed & ready for pickup${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Clock className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'unassigned'}
+          onClick={() => setActiveTab('unassigned')}
         />
         <MetricCard
           title="Active on Delivery Trip"
           value={activeDeliveries.filter(d => d.status !== 'delivered').length}
-          description="Currently in transit across Lagos"
+          description={`Currently in transit across Lagos${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Navigation className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'assigned' && activeSubTab === 'in_transit'}
+          onClick={() => {
+            setActiveTab('assigned')
+            setActiveSubTab('in_transit')
+          }}
         />
         <MetricCard
-          title="Delivered Today"
+          title={
+            dateRange.presetKey === 'today'
+              ? 'Delivered Today'
+              : !isDateFiltered
+                ? 'Total Delivered'
+                : `Delivered (${periodLabel})`
+          }
           value={deliveredTodayCount}
-          description="Trip fees credited to riders"
+          description={`Trip fees credited to riders${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CheckCircle2 className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'assigned' && activeSubTab === 'delivered'}
+          onClick={() => {
+            setActiveTab('assigned')
+            setActiveSubTab('delivered')
+            setDeliveredPage(1)
+          }}
         />
         <MetricCard
           title="Total Delivery Fees"
           value={formatNaira(totalFeesCollected)}
-          description="Gross delivery fee pool"
+          description={`Gross delivery fee pool${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
         />
       </div>
 
-      {/* Filter Tabs inheriting from Raw Ingredients page */}
-      <div className="py-1 max-w-full overflow-x-auto [scrollbar-width:none]">
+      {/* Filter Tabs & SLA Filter Pill */}
+      <div className="py-1 flex flex-wrap items-center justify-between gap-2 max-w-full overflow-x-auto [scrollbar-width:none]">
         <KumoTabs
           activeTab={activeTab}
           onChange={(val) => setActiveTab(val as any)}
@@ -686,21 +1110,117 @@ export const LogisticsBoardPage: React.FC = () => {
             { id: 'assigned', label: 'Assigned Trips', badge: activeDeliveries.length },
           ]}
         />
+        {((activeTab === 'unassigned' && overdueUnassignedDeliveries.length > 0) ||
+          (activeTab === 'assigned' && activeSubTab !== 'delivered' && overdueActiveDeliveries.length > 0)) && (
+          <Tooltip content="Filter to orders waiting 40 minutes or more">
+            <div className="inline-flex items-center gap-2 shrink-0 px-1">
+              <Toggle
+                size="sm"
+                checked={showOverdueOnly}
+                onCheckedChange={setShowOverdueOnly}
+                ariaLabel="Show overdue orders only"
+              />
+              <span
+                onClick={() => setShowOverdueOnly(prev => !prev)}
+                className="text-xs font-medium text-kumo-default select-none cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <span>Overdue only</span>
+                <span className="text-[11px] font-normal text-kumo-subtle tabular-nums">
+                  (
+                  {activeTab === 'unassigned'
+                    ? overdueUnassignedDeliveries.length
+                    : overdueActiveDeliveries.length}
+                  )
+                </span>
+              </span>
+            </div>
+          </Tooltip>
+        )}
       </div>
+
+      {/* Smart Cross-Page & Same-Page Order Location Hint */}
+      <OrderLocationBanner
+        resolution={orderRedirectResolution}
+        onDismiss={dismissOrderRedirect}
+        onSamePageAction={(res) => {
+          if (res.samePageHint === 'switch_tab_assigned') {
+            setActiveTab('assigned')
+            setActiveSubTab('all')
+          } else if (res.samePageHint === 'switch_tab_unassigned') {
+            setActiveTab('unassigned')
+          } else if (res.samePageHint === 'clear_date_filter') {
+            setDateRange({ start: null, end: null, presetKey: 'all' })
+          }
+        }}
+        extraAction={
+          orderRedirectResolution?.isUnpackaged &&
+          searchDiagnosticOrder &&
+          hasPermission('perm_packout') ? (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={isRecoveringOrder}
+              onClick={async () => {
+                const diagRef = orderRedirectResolution.orderRef
+                const diagNumId = extractNumericOrderId(searchDiagnosticOrder.id ?? diagRef)
+                setIsRecoveringOrder(true)
+                try {
+                  const ok = await confirmPackagingOrder(diagNumId)
+                  if (ok) {
+                    clearDiagnosticOrder()
+                    await refreshWebsiteOrders(true)
+                    const refreshed = await OrderQueries.getLogisticsQueue({ search: diagRef }, undefined, 25)
+                    setBackendDeliveries(
+                      refreshed.items
+                        .filter(o => !isStorePickupOrder(o) && o.rider_type !== 'external_third_party')
+                        .map(mapAuthoritativeToLogisticsDelivery)
+                    )
+                  }
+                } finally {
+                  setIsRecoveringOrder(false)
+                }
+              }}
+            >
+              {isRecoveringOrder ? 'Sending to Dispatch...' : 'Pack & Send to Dispatch'}
+            </Button>
+          ) : undefined
+        }
+      />
 
       {/* Active Table */}
       <div>
         {activeTab === 'unassigned' ? (
           <DataTable
-            data={searchedUnassignedDeliveries}
+            tableId="logistics_unassigned_deliveries"
+            data={displayedUnassignedDeliveries}
             keyExtractor={(d) => getCanonicalOrderRef(d)}
             columns={unassignedColumns}
             searchable={true}
+            searchQuery={searchQuery}
             searchPlaceholder="Search order ref, customer, or address..."
             title="Unassigned Delivery"
             exportFilename="smokey-unassigned-deliveries"
+            enableRowSelection={hasPermission('perm_queue_assign')}
+            bulkActions={
+              hasPermission('perm_queue_assign')
+                ? [
+                    {
+                      label: 'Assign In-House Rider',
+                      icon: <Truck className="w-3.5 h-3.5" />,
+                      variant: 'primary',
+                      onClick: handleOpenBatchAssign,
+                    },
+                  ]
+                : undefined
+            }
             onRowClick={(d) => handleOpenDetails(d)}
-            onDateRangeChange={setDateRange}
+            dateRange={dateRange}
+            externalDateFilter={true}
+            dateField={getBoardDeliveryDate}
+            onDateRangeChange={(range) => {
+              setDateRange(range)
+              setDeliveredPage(1)
+            }}
             onSearchChange={setSearchQuery}
             emptyMessage={
               searchQuery.trim()
@@ -726,10 +1246,12 @@ export const LogisticsBoardPage: React.FC = () => {
             </div>
 
             <DataTable
-              data={searchedActiveDeliveries}
+              tableId="logistics_active_deliveries"
+              data={displayedActiveDeliveries}
               keyExtractor={(d) => getCanonicalOrderRef(d)}
               columns={assignedColumns}
               searchable={true}
+              searchQuery={searchQuery}
               searchPlaceholder="Search active deliveries or riders..."
               onRowClick={(d) => handleOpenDetails(d)}
               title={
@@ -740,7 +1262,13 @@ export const LogisticsBoardPage: React.FC = () => {
                   : 'All Active Delivery Trips'
               }
               exportFilename={`smokey-active-deliveries-${activeSubTab}`}
-              onDateRangeChange={setDateRange}
+              dateRange={dateRange}
+              externalDateFilter={true}
+              dateField={getBoardDeliveryDate}
+              onDateRangeChange={(range) => {
+                setDateRange(range)
+                setDeliveredPage(1)
+              }}
               onSearchChange={(q) => {
                 setSearchQuery(q)
                 if (activeSubTab === 'delivered') setDeliveredPage(1)
@@ -753,7 +1281,7 @@ export const LogisticsBoardPage: React.FC = () => {
               emptyMessage={
                 searchQuery.trim()
                   ? `No active trips found matching "${searchQuery}".`
-                  : "Assigned deliveries will appear here as drivers are dispatched. Search by Customer Name, Order ID, or Rider to locate any record."
+                  : "Assigned deliveries will appear here as riders are dispatched. Search by Customer Name, Order ID, or Rider to locate any record."
               }
             />
           </div>
@@ -764,16 +1292,28 @@ export const LogisticsBoardPage: React.FC = () => {
       <Dialog
         isOpen={isAssignModalOpen}
         onClose={() => setIsAssignModalOpen(false)}
-        title={`Assign Rider: Order ${selectedDelivery?.order_ref}`}
-        description="Choose between in-house rider dispatch or third-party rider service."
+        title={`Dispatch Mode: Order ${selectedDelivery?.order_ref}`}
+        description="Assign an in-house/3PL rider or transfer to External Third Party / Store Pickup when customer sends their own rider."
         maxWidth="xl"
         footer={
           <div className="flex items-center justify-between w-full">
-            <Button variant="secondary" size="md" type="button" onClick={() => setIsAssignModalOpen(false)}>
+            <Button variant="secondary" size="md" type="button" onClick={() => setIsAssignModalOpen(false)} disabled={isSubmittingAssign}>
               Close
             </Button>
-            <Button variant="primary" size="md" type="submit" form="assign-rider-form">
-              Confirm Assignment
+            <Button variant="primary" size="md" type="submit" form="assign-rider-form" disabled={isSubmittingAssign}>
+              {isSubmittingAssign
+                ? 'Saving...'
+                : isSuperAdmin && assignCustomDateEnabled
+                  ? riderType === 'external_third_party'
+                    ? 'Backfill External 3P Transfer'
+                    : assignMarkDelivered
+                      ? 'Backfill Rider & Mark Delivered'
+                      : 'Backfill Dispatched (In-Transit)'
+                  : riderType === 'external_third_party'
+                    ? 'Transfer to External Third Party'
+                    : riderType === 'store_pickup'
+                      ? 'Transfer to Store Pickup'
+                      : 'Confirm Assignment'}
             </Button>
           </div>
         }
@@ -814,17 +1354,73 @@ export const LogisticsBoardPage: React.FC = () => {
             }}
             options={[
               { value: 'internal', label: 'In-House Rider (Smokey Hut In-House Dispatch Rider)' },
-              { value: 'third_party', label: 'Third-Party Rider (Uber, InDrive, Gokada, Bolt, GIG)' }
+              { value: 'third_party', label: 'Third-Party Rider (Uber, InDrive, Gokada, Bolt, GIG)' },
+              ...(Number(selectedDelivery?.customer_delivery_fee) > 0
+                ? [{
+                    value: 'external_third_party',
+                    label: `Transfer to External 3P (Customer's Own Rider — Pay Out ${formatNaira(selectedDelivery?.customer_delivery_fee || 0)})`
+                  }]
+                : []),
+              {
+                value: 'store_pickup',
+                label: Number(selectedDelivery?.customer_delivery_fee) > 0
+                  ? `Transfer to Store Pickup Counter (No Payout — ${formatNaira(selectedDelivery?.customer_delivery_fee || 0)} Noted)`
+                  : "Transfer to Store Pickup Counter (Free Delivery ₦0 — Customer's Own Rider)"
+              },
             ]}
           />
 
-          {riderType === 'internal' ? (
+          {riderType === 'external_third_party' ? (
+            <div className="space-y-3.5">
+              <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs space-y-1.5">
+                <div className="font-semibold text-amber-900 dark:text-amber-200">
+                  Transfer to External Third Party (Customer&apos;s Own Rider)
+                </div>
+                <p className="text-amber-800 dark:text-amber-300 leading-relaxed">
+                  Customer paid <strong className="font-mono">{formatNaira(selectedDelivery?.customer_delivery_fee || 0)}</strong> for delivery.
+                  This order will leave the Dispatch Board, remove any in-house rider ledger entry, and move to{' '}
+                  <strong>Logistics → External Third Party</strong> so counter staff pay out the delivery fee when the customer&apos;s rider collects it.
+                </p>
+              </div>
+              <Input
+                label="Transfer Note / Reason (Optional)"
+                value={transferReason}
+                onChange={(e) => setTransferReason(e.target.value)}
+                placeholder="e.g. Customer called to send their own dispatch rider"
+              />
+            </div>
+          ) : riderType === 'store_pickup' ? (
+            <div className="space-y-3.5">
+              <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5">
+                <div className="font-semibold text-kumo-strong">
+                  Transfer Order to Store Pickup Counter
+                </div>
+                {(Number(selectedDelivery?.customer_delivery_fee) || 0) > 0 ? (
+                  <p className="text-kumo-subtle leading-relaxed">
+                    Customer paid <strong className="font-mono">{formatNaira(selectedDelivery?.customer_delivery_fee || 0)}</strong> for delivery.
+                    Transferring moves this order directly to the <strong>Store Pickup Counter</strong> with <strong>₦0 rider payout</strong> (order total is preserved and the original paid fee is recorded in order audit notes).
+                  </p>
+                ) : (
+                  <p className="text-kumo-subtle leading-relaxed">
+                    Customer paid <strong className="font-mono">₦0</strong> for delivery (Free Delivery promo). Since no delivery fee was paid to Smokey Hut,
+                    this order will move directly to the <strong>Store Pickup Counter</strong> with <strong>₦0 payout</strong> for their rider to collect.
+                  </p>
+                )}
+              </div>
+              <Input
+                label="Transfer Note / Reason (Optional)"
+                value={transferReason}
+                onChange={(e) => setTransferReason(e.target.value)}
+                placeholder="e.g. Customer requested pickup at Store Pickup Counter"
+              />
+            </div>
+          ) : riderType === 'internal' ? (
             <Select
-              label="Select In-House Rider"
+              label="Select In-House Rider (Sorted by Active Availability & Fewest Trips)"
               value={internalRiderId}
               onChange={(e) => setInternalRiderId(Number(e.target.value))}
               onValueChange={(val) => setInternalRiderId(Number(val))}
-              options={riders.map(r => ({
+              options={sortedInternalRiders.map(r => ({
                 value: r.rider_user_id,
                 label: `${r.rider_name} (${r.active_assignments} active trips • ${r.status.toUpperCase()})`
               }))}
@@ -906,6 +1502,29 @@ export const LogisticsBoardPage: React.FC = () => {
               </div>
             </div>
           )}
+
+          {isSuperAdmin && (riderType === 'internal' || riderType === 'third_party' || riderType === 'external_third_party') && (
+            <HistoricalBackfillSection
+              enabled={assignCustomDateEnabled}
+              onEnabledChange={(checked) => {
+                setAssignCustomDateEnabled(checked)
+                setAssignBackfillError('')
+                if (checked) {
+                  setReceiptUploadError(null)
+                }
+              }}
+              date={assignCustomDate}
+              time={assignCustomTime}
+              onDateChange={setAssignCustomDate}
+              onTimeChange={setAssignCustomTime}
+              variant={riderType === 'external_third_party' ? 'external_transfer' : 'dispatch'}
+              markDelivered={assignMarkDelivered}
+              onMarkDeliveredChange={setAssignMarkDelivered}
+              reason={assignBackfillReason}
+              onReasonChange={setAssignBackfillReason}
+              error={assignBackfillError}
+            />
+          )}
         </form>
       </Dialog>
 
@@ -929,29 +1548,45 @@ export const LogisticsBoardPage: React.FC = () => {
               {selectedDetailsDelivery.status !== 'delivered' && (
                 <div className="flex items-center gap-2 flex-wrap justify-end">
                   {(!selectedDetailsDelivery.assigned_rider || selectedDetailsDelivery.assigned_rider === 'Unassigned' || selectedDetailsDelivery.status === 'pending') ? (
-                    <Button
-                      variant="primary"
-                      size="md"
-                      onClick={() => {
-                        setIsDetailsModalOpen(false)
-                        handleOpenAssign(selectedDetailsDelivery)
-                      }}
-                    >
-                      Assign Driver
-                    </Button>
+                    <>
+                      <ActionMenu
+                        label="Transfer"
+                        size="md"
+                        variant="outline"
+                        align="right"
+                        items={buildTransferMenuItems(selectedDetailsDelivery, true)}
+                      />
+                      <Button
+                        variant="primary"
+                        size="md"
+                        onClick={() => {
+                          setIsDetailsModalOpen(false)
+                          handleOpenAssign(selectedDetailsDelivery, 'internal')
+                        }}
+                      >
+                        Assign Rider
+                      </Button>
+                    </>
                   ) : (
                     <>
                       {hasPermission('perm_queue_assign') && (
                         <>
+                          <ActionMenu
+                            label="Transfer"
+                            size="md"
+                            variant="outline"
+                            align="right"
+                            items={buildTransferMenuItems(selectedDetailsDelivery, true)}
+                          />
                           <Button
                             variant="outline"
                             size="md"
                             onClick={() => {
                               setIsDetailsModalOpen(false)
-                              handleOpenAssign(selectedDetailsDelivery)
+                              handleOpenAssign(selectedDetailsDelivery, 'internal')
                             }}
                           >
-                            Reassign Driver
+                            Reassign Rider
                           </Button>
                           <Button
                             variant="secondary"
@@ -983,7 +1618,7 @@ export const LogisticsBoardPage: React.FC = () => {
                             }
                           }}
                         >
-                          Driver Collect
+                          Rider Collect
                         </Button>
                       ) : (selectedDetailsDelivery.status === 'in_transit' || selectedDetailsDelivery.status === 'out_for_delivery') ? (
                         <Button
@@ -1001,6 +1636,29 @@ export const LogisticsBoardPage: React.FC = () => {
                   )}
                 </div>
               )}
+              {isSuperAdmin && canBackfillAssignedOrder(currentAccount, selectedDetailsDelivery) && (
+                <Button
+                  variant="outline"
+                  size="md"
+                  leftIcon={<CalendarClock className="w-4 h-4" />}
+                  onClick={() =>
+                    setBackfillTarget({
+                      delivery: selectedDetailsDelivery,
+                      modalTarget: {
+                        orderRef: selectedDetailsDelivery.order_ref,
+                        customerName: selectedDetailsDelivery.customer_name,
+                        currentStatus: selectedDetailsDelivery.status,
+                        assignedRider: selectedDetailsDelivery.assigned_rider,
+                        assignedRiderId: selectedDetailsDelivery.assigned_rider_id,
+                        riderType: selectedDetailsDelivery.rider_type,
+                        defaultDate: selectedDetailsDelivery.dispatch_date,
+                      },
+                    })
+                  }
+                >
+                  Backfill Delivered Date
+                </Button>
+              )}
             </div>
           }
         >
@@ -1011,15 +1669,52 @@ export const LogisticsBoardPage: React.FC = () => {
                   <span className="text-[12px] font-bold text-zinc-900 dark:text-zinc-100 uppercase tracking-wider">
                     Delivery Destination &amp; Order Contents
                   </span>
-                  {selectedDetailsDelivery.phone && (
-                    <a
-                      href={`tel:${selectedDetailsDelivery.phone}`}
-                      className="inline-flex items-center gap-1 text-xs text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200 font-medium underline underline-offset-2"
-                    >
-                      <Phone className="w-3 h-3" />
-                      <span>Call Customer</span>
-                    </a>
-                  )}
+                  <div className="flex items-center gap-3">
+                    {selectedDetailsDelivery.phone && (
+                      <>
+                        {buildWhatsAppUrl(
+                          selectedDetailsDelivery.phone,
+                          buildOutForDeliveryMessage({
+                            customerName: selectedDetailsDelivery.customer_name,
+                            orderRef: selectedDetailsDelivery.order_ref,
+                            riderName:
+                              selectedDetailsDelivery.assigned_rider !== 'Unassigned'
+                                ? selectedDetailsDelivery.assigned_rider
+                                : undefined,
+                          })
+                        ) && (
+                          <a
+                            href={
+                              buildWhatsAppUrl(
+                                selectedDetailsDelivery.phone,
+                                buildOutForDeliveryMessage({
+                                  customerName: selectedDetailsDelivery.customer_name,
+                                  orderRef: selectedDetailsDelivery.order_ref,
+                                  riderName:
+                                    selectedDetailsDelivery.assigned_rider !== 'Unassigned'
+                                      ? selectedDetailsDelivery.assigned_rider
+                                      : undefined,
+                                })
+                              )!
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-emerald-700 hover:text-emerald-800 dark:text-emerald-400 dark:hover:text-emerald-300 font-medium underline underline-offset-2"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            <span>WhatsApp</span>
+                          </a>
+                        )}
+                        <a
+                          href={`tel:${selectedDetailsDelivery.phone}`}
+                          className="inline-flex items-center gap-1 text-xs text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200 font-medium underline underline-offset-2"
+                        >
+                          <Phone className="w-3 h-3" />
+                          <span>Call Customer</span>
+                        </a>
+                      </>
+                    )}
+                  </div>
                 </div>
                 <div className="flex items-start text-[13px]">
                   <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Customer Name</span>
@@ -1027,11 +1722,11 @@ export const LogisticsBoardPage: React.FC = () => {
                 </div>
                 <div className="flex items-start text-[13px]">
                   <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Phone Number</span>
-                  <span className="text-zinc-900 dark:text-zinc-100 font-mono">{selectedDetailsDelivery.phone}</span>
+                  <CopyableText value={selectedDetailsDelivery.phone} label="Phone" mono className="text-zinc-900 dark:text-zinc-100" />
                 </div>
                 <div className="flex items-start text-[13px]">
                   <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Delivery Address</span>
-                  <span className="text-zinc-900 dark:text-zinc-100 font-medium">{selectedDetailsDelivery.address}</span>
+                  <CopyableText value={selectedDetailsDelivery.address} label="Address" className="text-zinc-900 dark:text-zinc-100 font-medium" />
                 </div>
                 {parseOrderNotes(selectedDetailsDelivery.notes).deliveryNote && (
                   <div className="flex items-start text-[13px]">
@@ -1314,6 +2009,86 @@ export const LogisticsBoardPage: React.FC = () => {
           )}
         </div>
       </Dialog>
+
+      {/* Batch In-House Rider Dispatch Modal */}
+      <Dialog
+        isOpen={batchAssignTargets.length > 0}
+        onClose={() => !isBatchAssigning && setBatchAssignTargets([])}
+        title={`Batch Assign In-House Rider (${batchAssignTargets.length} Orders)`}
+        description="Dispatch multiple corridor orders simultaneously to one in-house rider."
+        maxWidth="md"
+        footer={
+          <div className="flex items-center justify-between w-full">
+            <Button variant="secondary" size="md" type="button" onClick={() => setBatchAssignTargets([])} disabled={isBatchAssigning}>
+              Cancel
+            </Button>
+            <Button variant="primary" size="md" type="submit" form="batch-assign-rider-form" disabled={isBatchAssigning}>
+              {isBatchAssigning ? 'Dispatching...' : `Assign ${batchAssignTargets.length} Orders`}
+            </Button>
+          </div>
+        }
+      >
+        <form id="batch-assign-rider-form" onSubmit={handleConfirmBatchAssign} className="space-y-4">
+          <div className="max-h-40 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200/70 dark:divide-zinc-800 text-xs">
+            {batchAssignTargets.map(item => (
+              <div key={item.order_ref} className="px-3 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="font-semibold text-kumo-strong">{item.order_ref}</span>
+                  <span className="text-kumo-subtle ml-2 truncate">{item.customer_name}</span>
+                </div>
+                <span className="text-[11px] text-kumo-subtle truncate max-w-[160px]">{item.address}</span>
+              </div>
+            ))}
+          </div>
+
+          <Select
+            label="Select In-House Rider (Fewest Active Trips First)"
+            value={batchRiderId}
+            onChange={(e) => setBatchRiderId(Number(e.target.value))}
+            onValueChange={(val) => setBatchRiderId(Number(val))}
+            options={sortedInternalRiders.map(r => ({
+              value: r.rider_user_id,
+              label: `${r.rider_name} (${r.active_assignments} active trips • ${r.status.toUpperCase()})`,
+            }))}
+          />
+        </form>
+      </Dialog>
+
+      {isSuperAdmin && (
+        <BackfillDeliveredModal
+          isOpen={Boolean(backfillTarget)}
+          target={backfillTarget?.modalTarget || null}
+          onClose={() => setBackfillTarget(null)}
+          onSubmit={async (payload) => {
+            if (!backfillTarget) return false
+            const ok = await backfillAssignedOrderDelivered(
+              backfillTarget.delivery.id,
+              payload,
+              backfillTarget.delivery
+            )
+            if (!ok) return false
+            const deliveredIso = `${payload.deliveryDate}T${payload.deliveryTime}:00+01:00`
+            const targetRef = getCanonicalOrderRef(backfillTarget.delivery)
+            setBackendDeliveries(prev =>
+              prev.map(item =>
+                item.id === backfillTarget.delivery.id || getCanonicalOrderRef(item) === targetRef
+                  ? {
+                      ...item,
+                      status: 'delivered',
+                      delivered_at: deliveredIso,
+                      dispatch_date: payload.deliveryDate,
+                      assigned_rider: payload.riderName || item.assigned_rider,
+                      assigned_rider_id: payload.riderId ?? item.assigned_rider_id,
+                      rider_type: payload.riderType || item.rider_type,
+                    }
+                  : item
+              )
+            )
+            refreshWebsiteOrders?.()
+            return true
+          }}
+        />
+      )}
     </div>
   )
 }

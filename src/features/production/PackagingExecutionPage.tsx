@@ -11,6 +11,7 @@ import {
 import { OrderQueries, OrderSyncManager, type OrderCursor, type AuthoritativeOrder } from '@/services/orders'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
+import { OrderLocationBanner } from '@/components/ui/OrderLocationBanner'
 import { StatusBadge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { TableActionButton } from '@/components/ui/TableActionButton'
@@ -20,7 +21,19 @@ import { Select } from '@/components/ui/Select'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/Input'
 import { Tooltip } from '@/components/ui/Tooltip'
+import { Toggle } from '@/components/ui/Toggle'
+import { OrderAgeBadge, useNowTick } from '@/components/ui/OrderAgeBadge'
+import { CopyableText } from '@/components/ui/CopyableText'
+import { computeOrderSla } from '@/lib/orderSla'
+import { aggregatePendingMealDemand, formatPrepDemandForClipboard } from '@/lib/prepDemand'
 import { formatNaira, formatDate, cleanOrderNotes, cn } from '@/lib/utils'
+import { type DateRange, isWithinDateRange } from '@/components/ui/DateRangePicker'
+import { resolveDateRangeBounds, formatDateRangeLabel } from '@/lib/dateFilterUtils'
+import {
+  countMatchingOrderSearchRows,
+  useOrderSearchRedirect,
+  useSyncedOrderSearchParam,
+} from '@/hooks/useOrderSearchRedirect'
 import { 
   Package, 
   ShoppingBag, 
@@ -35,7 +48,10 @@ import {
   Sparkles,
   Eye,
   ArrowRightLeft,
-  RotateCcw
+  RotateCcw,
+  Copy,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react'
 
 const mapAuthoritativeToPackagingOrder = (raw: AuthoritativeOrder): PackagingQueueOrder => {
@@ -64,6 +80,7 @@ const mapAuthoritativeToPackagingOrder = (raw: AuthoritativeOrder): PackagingQue
     delivery_zone: raw.delivery_zone || null,
     is_free_delivery_promo: isFreeDeliveryPromoOrder(raw),
     delivery_mode: isScheduled ? 'scheduled' : 'instant',
+    scheduled_delivery_date: raw.scheduled_delivery_date || null,
     payment_status: (raw.paid_at || raw.status === 'processing' || raw.status === 'delivered') ? 'paid' : 'pending',
     order_status: (raw.packaging_status as any) || (raw.delivery_status === 'Delivered' ? 'packaged' : 'ready_for_fulfillment'),
     items_summary: itemsSummary,
@@ -96,6 +113,10 @@ export const PackagingExecutionPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'ready' | 'daily' | 'history'>('ready')
   const [isManualOrderModalOpen, setIsManualOrderModalOpen] = useState(false)
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false)
+  const [isPrepTallyExpanded, setIsPrepTallyExpanded] = useState(false)
+  const [showOverdueOnly, setShowOverdueOnly] = useState(false)
+  const [copiedPrepList, setCopiedPrepList] = useState(false)
+  const nowMs = useNowTick(30_000)
   
   // Shift Requisition State
   const [isRequisitionModalOpen, setIsRequisitionModalOpen] = useState(false)
@@ -151,8 +172,12 @@ export const PackagingExecutionPage: React.FC = () => {
   const [isHistoryLoading, setIsHistoryLoading] = useState(false)
   const [hasLoadedHistory, setHasLoadedHistory] = useState(false)
   const [historySearch, setHistorySearch] = useState('')
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
   const hasLoadedHistoryRef = useRef(false)
   const prevTabRef = useRef<'ready' | 'daily' | 'history'>('ready')
+
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
 
   const fetchHistoryPage = useCallback(async (options?: { silent?: boolean }) => {
     const silent = Boolean(options?.silent)
@@ -160,10 +185,12 @@ export const PackagingExecutionPage: React.FC = () => {
       setIsHistoryLoading(true)
     }
     try {
+      const bounds = resolveDateRangeBounds(dateRange)
       const res = await OrderQueries.getPackagedOrdersPage({
         search: historySearch.trim() || undefined,
         page: historyPage,
-        limit: 50
+        limit: 50,
+        dateRange: bounds ? { fromIso: bounds.fromIso, toIso: bounds.toIso } : undefined,
       })
       const mapped = res.items.map(mapAuthoritativeToPackagingOrder)
       setServerHistoryOrders(mapped)
@@ -179,7 +206,7 @@ export const PackagingExecutionPage: React.FC = () => {
         setIsHistoryLoading(false)
       }
     }
-  }, [historySearch, historyPage])
+  }, [historySearch, historyPage, dateRange])
 
   useEffect(() => {
     const tabChangedToHistory = prevTabRef.current !== 'history' && activeTab === 'history'
@@ -237,18 +264,110 @@ export const PackagingExecutionPage: React.FC = () => {
 
   const uniquePackagingQueue = useMemo(() => deduplicateByOrderRef(packagingQueue), [packagingQueue])
 
-  const readyOrders = useMemo(
-    () => uniquePackagingQueue.filter(o => 
+  // Server-side historical search for Ready / Orders to Pack tab (guarantees any order ref is found regardless of age)
+  const [readySearch, setReadySearch] = useSyncedOrderSearchParam()
+  const [serverReadyMatches, setServerReadyMatches] = useState<PackagingQueueOrder[]>([])
+  const [isSearchingReady, setIsSearchingReady] = useState(false)
+
+  useEffect(() => {
+    const q = readySearch.trim()
+    if (!q || q.length < 2) {
+      setServerReadyMatches([])
+      setIsSearchingReady(false)
+      return
+    }
+
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      setIsSearchingReady(true)
+      try {
+        const res = await OrderQueries.getPackagingQueue({ tab: 'ready', search: q }, undefined, 50)
+        if (!cancelled) {
+          setServerReadyMatches(res.items.map(mapAuthoritativeToPackagingOrder))
+        }
+      } catch (err) {
+        console.warn('Error searching ready packaging orders:', err)
+      } finally {
+        if (!cancelled) setIsSearchingReady(false)
+      }
+    }, 250)
+
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [readySearch])
+
+  const handlePackOrderFromTable = useCallback((order: PackagingQueueOrder) => {
+    startPackagingOrder(order.id, [], true)
+    const canonicalRef = getCanonicalOrderRef(order)
+    if (canonicalRef) {
+      setServerReadyMatches(prev => prev.filter(item => getCanonicalOrderRef(item) !== canonicalRef))
+    }
+  }, [startPackagingOrder])
+
+  const readyOrders = useMemo(() => {
+    const merged = deduplicateByOrderRef([...uniquePackagingQueue, ...serverReadyMatches])
+    const baseReady = merged.filter(o =>
       (o.order_status === 'ready_for_fulfillment' || o.order_status === 'in_packaging') &&
       !o.packaged_at &&
       !dispatchedOrPickupRefs.has(getCanonicalOrderRef(o))
-    ),
-    [uniquePackagingQueue, dispatchedOrPickupRefs]
+    )
+    if (!isDateFiltered) return baseReady
+    return baseReady.filter(o => isWithinDateRange(o.scheduled_delivery_date || o.created_at, dateRange))
+  }, [uniquePackagingQueue, serverReadyMatches, dispatchedOrPickupRefs, isDateFiltered, dateRange])
+
+  const prepDemand = useMemo(() => aggregatePendingMealDemand(readyOrders), [readyOrders])
+  const pickupReadyCount = useMemo(() => readyOrders.filter(o => isStorePickupOrder(o)).length, [readyOrders])
+  const doorDeliveryReadyCount = Math.max(0, readyOrders.length - pickupReadyCount)
+  const overdueReadyOrders = useMemo(
+    () => readyOrders.filter(o => computeOrderSla(o.created_at, 'packaging', nowMs)?.isOverdue),
+    [readyOrders, nowMs]
   )
+  const displayedReadyOrders = useMemo(
+    () => (showOverdueOnly && overdueReadyOrders.length > 0 ? overdueReadyOrders : readyOrders),
+    [showOverdueOnly, overdueReadyOrders, readyOrders]
+  )
+  const handleCopyPrepDemand = async () => {
+    const text = formatPrepDemandForClipboard(prepDemand, {
+      pickupCount: pickupReadyCount,
+      deliveryCount: doorDeliveryReadyCount,
+    })
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedPrepList(true)
+      window.setTimeout(() => setCopiedPrepList(false), 1800)
+    } catch {}
+  }
+
   const historyOrders = serverHistoryOrders
 
   // KPIs
   const totalDailyMaterials = packagingMaterialsDaily.reduce((acc, m) => acc + m.total_consumed, 0)
+
+  const activeSearchQuery =
+    activeTab === 'ready' ? readySearch : activeTab === 'history' ? historySearch : ''
+  const activeVisibleMatchCount =
+    activeTab === 'ready'
+      ? countMatchingOrderSearchRows(readyOrders, readySearch)
+      : activeTab === 'history'
+        ? historyOrders.length
+        : 1
+
+  const {
+    resolution: orderRedirectResolution,
+    dismiss: dismissOrderRedirect,
+  } = useOrderSearchRedirect({
+    currentPage: 'packaging',
+    searchQuery: activeSearchQuery,
+    visibleMatchCount: activeVisibleMatchCount,
+    isDateFiltered,
+    currentTab: activeTab,
+    enabled:
+      activeTab !== 'daily' &&
+      !(activeTab === 'ready' && isSearchingReady) &&
+      !(activeTab === 'history' && isHistoryLoading),
+  })
 
   const handleConfirmManualOrder = (e: React.FormEvent) => {
     e.preventDefault()
@@ -279,7 +398,14 @@ export const PackagingExecutionPage: React.FC = () => {
     {
       key: 'order_ref',
       header: 'Order Ref',
-      accessor: (o) => <span className="font-medium text-xs text-kumo-strong font-sans">{o.order_ref}</span>,
+      accessor: (o) => (
+        <div className="space-y-1">
+          <CopyableText value={o.order_ref} label="Order Ref" className="font-medium text-xs text-kumo-strong font-sans" />
+          <div>
+            <OrderAgeBadge timestamp={o.created_at} queue="packaging" nowMs={nowMs} />
+          </div>
+        </div>
+      ),
       sortValue: (o) => o.order_ref,
     },
     {
@@ -355,7 +481,7 @@ export const PackagingExecutionPage: React.FC = () => {
               <Tooltip content={isPickup ? "Pack and transfer directly to Pickup Counter" : "Pack and transfer directly to Dispatch Board"}>
                 <TableActionButton
                   variant="primary"
-                  onClick={() => startPackagingOrder(o.id, [], true)}
+                  onClick={() => handlePackOrderFromTable(o)}
                   leftIcon={isPickup ? <ShoppingBag className="w-3.5 h-3.5" strokeWidth={2} /> : <Send className="w-3.5 h-3.5" strokeWidth={2} />}
                 >
                   {isPickup ? 'Pack to Pickup' : 'Pack & Dispatch'}
@@ -421,7 +547,9 @@ export const PackagingExecutionPage: React.FC = () => {
     {
       key: 'order_ref',
       header: 'Order Ref',
-      accessor: (o) => <span className="font-medium text-xs text-kumo-strong font-sans">{o.order_ref}</span>,
+      accessor: (o) => (
+        <CopyableText value={o.order_ref} label="Order Ref" className="font-medium text-xs text-kumo-strong font-sans" />
+      ),
       sortValue: (o) => o.order_ref,
     },
     {
@@ -514,25 +642,34 @@ export const PackagingExecutionPage: React.FC = () => {
         <MetricCard
           title="Orders to Pack"
           value={readyOrders.length}
-          description="Paid orders awaiting pack-out"
+          description={`Paid orders awaiting pack-out${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Package className="w-4 h-4 text-primary" />}
+          isActive={activeTab === 'ready'}
+          onClick={() => setActiveTab('ready')}
         />
         <MetricCard
           title="Materials Used Today"
           value={`${totalDailyMaterials} units`}
           description="Bowls, polybags, foil deducted"
           icon={<ShoppingBag className="w-4 h-4 text-emerald-500" />}
+          isActive={activeTab === 'daily'}
+          onClick={() => setActiveTab('daily')}
         />
         <MetricCard
           title="Packed Orders"
           value={historyTotalCount}
-          description="Handed over to dispatch queue"
+          description={`Handed over to dispatch queue${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CheckCircle2 className="w-4 h-4 text-blue-500" />}
+          isActive={activeTab === 'history'}
+          onClick={() => {
+            setActiveTab('history')
+            setHistoryPage(1)
+          }}
         />
       </div>
 
-      {/* Filter Tabs matching Smokey-React/Tab specification */}
-      <div className="py-1 max-w-full overflow-x-auto [scrollbar-width:none]">
+      {/* Filter Tabs & Calm SLA Filter */}
+      <div className="py-1 flex flex-wrap items-center justify-between gap-2 max-w-full overflow-x-auto [scrollbar-width:none]">
         <KumoTabs
           activeTab={activeTab}
           onChange={(val) => {
@@ -547,30 +684,154 @@ export const PackagingExecutionPage: React.FC = () => {
           tabs={[
             { id: 'ready', label: 'Orders to Pack', badge: readyOrders.length },
             { id: 'daily', label: 'Materials Used' },
-            { id: 'history', label: 'Packed Orders', badge: historyTotalCount || historyOrders.length },
+            { id: 'history', label: 'Packed Orders', badge: historyTotalCount },
           ]}
         />
+        {activeTab === 'ready' && overdueReadyOrders.length > 0 && (
+          <Tooltip content="Filter to orders waiting 30 minutes or more">
+            <div className="inline-flex items-center gap-2 shrink-0 px-1">
+              <Toggle
+                size="sm"
+                checked={showOverdueOnly}
+                onCheckedChange={setShowOverdueOnly}
+                ariaLabel="Show overdue orders only"
+              />
+              <span
+                onClick={() => setShowOverdueOnly(prev => !prev)}
+                className="text-xs font-medium text-kumo-default select-none cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <span>Overdue only</span>
+                <span className="text-[11px] font-normal text-kumo-subtle tabular-nums">
+                  ({overdueReadyOrders.length})
+                </span>
+              </span>
+            </div>
+          </Tooltip>
+        )}
       </div>
 
+      {/* Smart Cross-Page & Same-Page Order Location Hint */}
+      <OrderLocationBanner
+        resolution={orderRedirectResolution}
+        onDismiss={dismissOrderRedirect}
+        onSamePageAction={(res) => {
+          if (res.samePageHint === 'clear_date_filter') {
+            setDateRange({ start: null, end: null, presetKey: 'all' })
+          } else {
+            const q = activeSearchQuery
+            if (activeTab === 'ready') {
+              setHistorySearch(q)
+              setActiveTab('history')
+              setHistoryPage(1)
+            } else {
+              setReadySearch(q)
+              setActiveTab('ready')
+            }
+          }
+        }}
+      />
+
       {/* Active Tab Table */}
-      <div>
+      <div className="space-y-3">
+        {activeTab === 'ready' && readyOrders.length > 0 && prepDemand.items.length > 0 && (
+          <div className="rounded-lg border border-kumo-line bg-kumo-base shadow-2xs overflow-hidden">
+            <div className="px-3.5 py-2 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setIsPrepTallyExpanded(prev => !prev)}
+                className="flex-1 min-w-0 flex items-center gap-2 text-left text-xs cursor-pointer group"
+              >
+                <span className="font-semibold text-kumo-subtle uppercase tracking-wider text-[10.5px] shrink-0">
+                  Prep tally
+                </span>
+                <span className="text-kumo-subtle shrink-0">·</span>
+                <span className="truncate text-kumo-default font-medium">
+                  {prepDemand.items.slice(0, 3).map(i => `${i.totalQty}× ${i.name}`).join(' · ')}
+                  {prepDemand.items.length > 3 ? ` · +${prepDemand.items.length - 3} more` : ''}
+                </span>
+              </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="hidden sm:inline text-[11px] text-kumo-subtle font-sans tabular-nums mr-1">
+                  {prepDemand.totalUnits} units ({doorDeliveryReadyCount} delivery, {pickupReadyCount} pickup)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyPrepDemand()}
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium text-kumo-subtle hover:text-kumo-strong hover:bg-kumo-tint transition-colors cursor-pointer"
+                >
+                  {copiedPrepList ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                      <span className="text-emerald-700 dark:text-emerald-400">Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPrepTallyExpanded(prev => !prev)}
+                  aria-label={isPrepTallyExpanded ? 'Collapse prep tally' : 'Expand prep tally'}
+                  className="inline-flex items-center justify-center size-7 rounded-md text-kumo-subtle hover:text-kumo-strong hover:bg-kumo-tint transition-colors cursor-pointer"
+                >
+                  {isPrepTallyExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+            </div>
+
+            {isPrepTallyExpanded && (
+              <div className="px-3.5 py-2.5 border-t border-kumo-line/60 bg-kumo-canvas/40 flex flex-wrap gap-1.5">
+                {prepDemand.items.map(item => (
+                  <span
+                    key={item.name}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-kumo-line bg-kumo-base text-xs text-kumo-default"
+                  >
+                    <span className="font-mono font-semibold text-kumo-strong tabular-nums">{item.totalQty}×</span>
+                    <span>{item.name}</span>
+                    <span className="text-[10.5px] text-kumo-subtle">({item.orderCount})</span>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {activeTab === 'ready' && (
           <DataTable
-            data={readyOrders}
+            tableId="packaging_ready_orders"
+            data={displayedReadyOrders}
             keyExtractor={(o) => getCanonicalOrderRef(o)}
             columns={readyColumns}
-            isLoading={!hasHydratedOrders && readyOrders.length === 0}
+            isLoading={(!hasHydratedOrders && readyOrders.length === 0) || isSearchingReady}
             searchable={true}
+            searchQuery={readySearch}
             searchPlaceholder="Search order ref or customer..."
+            onSearchChange={setReadySearch}
+            dateRange={dateRange}
+            externalDateFilter={true}
+            onDateRangeChange={(range) => {
+              setDateRange(range)
+              setHistoryPage(1)
+            }}
+            dateField={(o) => o.scheduled_delivery_date || o.created_at}
             title="Order Ready for Pack"
             exportFilename="smokey-orders-ready-to-pack"
             onRowClick={(o) => handleOpenDetails(o)}
-            emptyMessage="Fresh orders awaiting packing will appear here in real time as payments are verified."
+            emptyMessage={
+              isDateFiltered
+                ? `No orders to pack found for ${periodLabel}.`
+                : 'Fresh orders awaiting packing will appear here in real time as payments are verified.'
+            }
           />
         )}
 
         {activeTab === 'daily' && (
           <DataTable
+            tableId="packaging_daily_materials"
             data={packagingMaterialsDaily}
             columns={dailyColumns}
             searchable={false}
@@ -582,14 +843,22 @@ export const PackagingExecutionPage: React.FC = () => {
         {activeTab === 'history' && (
           <div>
             <DataTable
+              tableId="packaging_history_orders"
               data={historyOrders}
               keyExtractor={(o) => getCanonicalOrderRef(o)}
               columns={historyColumns}
               searchable={true}
+              searchQuery={historySearch}
               searchPlaceholder="Search packaged audit..."
               title="Packaged Order"
               exportFilename="smokey-packaging-history"
               onRowClick={(o) => handleOpenDetails(o)}
+              dateRange={dateRange}
+              externalDateFilter={true}
+              onDateRangeChange={(range) => {
+                setDateRange(range)
+                setHistoryPage(1)
+              }}
               onSearchChange={(q) => {
                 setHistorySearch(q)
                 setHistoryPage(1)
@@ -599,7 +868,11 @@ export const PackagingExecutionPage: React.FC = () => {
               onPageChange={setHistoryPage}
               isLoading={isHistoryLoading || !hasLoadedHistory}
               itemsPerPageOptions={[10, 25, 50, 100]}
-              emptyMessage="Packaged orders handed over to dispatch will appear here."
+              emptyMessage={
+                isDateFiltered
+                  ? `No packaged orders found for ${periodLabel}.`
+                  : 'Packaged orders handed over to dispatch will appear here.'
+              }
             />
           </div>
         )}

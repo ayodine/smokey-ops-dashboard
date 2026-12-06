@@ -134,10 +134,22 @@ export const DeliveryZonesPage: React.FC = () => {
       return
     }
 
+    const duplicateArea = areas.find(
+      a => a.name.trim().toLowerCase() === cleanName.toLowerCase() && a.id !== editingArea?.id
+    )
+    if (duplicateArea) {
+      showToast(`"${duplicateArea.name}" already exists in delivery zones (₦${duplicateArea.price.toLocaleString()})`, 'error')
+      return
+    }
+
     const aliases = form.aliases
       .split(/[\n,]/)
       .map(s => s.trim())
       .filter(Boolean)
+
+    if (aliases.some(a => a.length > 40)) {
+      showToast('Note: Long notice sentences in Aliases will not be used for address search matching.', 'info')
+    }
 
     setSaving(true)
     try {

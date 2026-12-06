@@ -6,7 +6,7 @@ import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Clock, X, ChevronD
 export interface DateTimePickerProps {
   label?: string
   value?: string // Can be ISO string (YYYY-MM-DDTHH:mm), "YYYY-MM-DD HH:mm", or natural text
-  onChange?: (dateTimeString: string, details?: { date: string; time: string }) => void
+  onChange?: (dateTimeString: string, details?: { date: string; time: string; time24: string }) => void
   placeholder?: string
   minDate?: string
   maxDate?: string
@@ -19,11 +19,11 @@ export interface DateTimePickerProps {
 }
 
 const DEFAULT_TIME_SLOTS = [
-  '08:00', '08:30', '09:00', '09:15', '09:30', '09:45',
-  '10:00', '10:15', '10:30', '11:00', '11:30', '12:00',
-  '12:30', '13:00', '13:30', '14:00', '14:30', '15:00',
-  '15:30', '16:00', '16:30', '17:00', '17:30', '18:00',
-  '18:30', '19:00', '19:30', '20:00', '20:30', '21:00'
+  '07:00', '07:30', '08:00', '08:30', '09:00', '09:30',
+  '10:00', '10:30', '11:00', '11:30', '12:00', '12:30',
+  '13:00', '13:30', '14:00', '14:30', '15:00', '15:30',
+  '16:00', '16:30', '17:00', '17:30', '18:00', '18:30',
+  '19:00', '19:30', '20:00', '20:30', '21:00', '21:30', '22:00'
 ]
 
 export const DateTimePicker: React.FC<DateTimePickerProps> = ({
@@ -191,6 +191,21 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
     return `${y}-${m}-${day}`
   }
 
+  const isDateDisabled = (d: Date): boolean => {
+    const str = formatIsoDate(d)
+    if (minDate && str < minDate) return true
+    if (maxDate && str > maxDate) return true
+    return false
+  }
+
+  const canGoPrev = !minDate || formatIsoDate(new Date(year, month, 0)) >= minDate
+  const canGoNext = !maxDate || formatIsoDate(new Date(year, month + 1, 1)) <= maxDate
+
+  const effectiveTimeSlots = useMemo(() => {
+    if (!selectedTime || timeSlots.includes(selectedTime)) return timeSlots
+    return [...timeSlots, selectedTime].sort()
+  }, [timeSlots, selectedTime])
+
   const formatSummaryText = (d: Date, t: string): string => {
     const weekday = d.toLocaleDateString('en-US', { weekday: 'long' })
     const monthDay = d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' })
@@ -198,17 +213,18 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
   }
 
   const handleApply = () => {
-    const targetDate = selectedDate || new Date()
-    const dateStr = formatIsoDate(targetDate)
+    let dateStr = formatIsoDate(selectedDate || new Date())
+    if (maxDate && dateStr > maxDate) dateStr = maxDate
+    if (minDate && dateStr < minDate) dateStr = minDate
     const combinedString = `${dateStr} ${formatTime12h(selectedTime)}`
-    onChange?.(combinedString, { date: dateStr, time: formatTime12h(selectedTime) })
+    onChange?.(combinedString, { date: dateStr, time: formatTime12h(selectedTime), time24: selectedTime })
     setIsOpen(false)
   }
 
   const handleClear = (e: React.MouseEvent) => {
     e.stopPropagation()
     setSelectedDate(null)
-    onChange?.('', { date: '', time: '' })
+    onChange?.('', { date: '', time: '', time24: '' })
   }
 
   const currentYear = new Date().getFullYear()
@@ -266,18 +282,24 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
         <div
           ref={popoverRef}
           style={{ top: popoverCoords.top, left: popoverCoords.left, width: popoverCoords.width }}
-          className="fixed rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl p-0 font-sans z-[100] animate-in fade-in zoom-in-95 select-none overflow-hidden"
+          className="fixed rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xl p-0 font-sans z-[120] animate-in fade-in zoom-in-95 select-none overflow-hidden"
         >
           {/* Main 2-column layout: Left Calendar + Right Time List */}
-          <div className="flex divide-x divide-zinc-200 dark:divide-zinc-800">
+          <div className="flex flex-col sm:flex-row sm:divide-x divide-y sm:divide-y-0 divide-zinc-200 dark:divide-zinc-800">
             {/* Left Column: Calendar (Width ~60%) */}
             <div className="flex-1 p-4">
               {/* Header: Month / Year with arrows */}
               <div className="flex items-center justify-between pb-3 mb-2.5">
                 <button
                   type="button"
-                  onClick={() => setViewDate(new Date(year, month - 1, 1))}
-                  className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  disabled={!canGoPrev}
+                  onClick={() => canGoPrev && setViewDate(new Date(year, month - 1, 1))}
+                  className={cn(
+                    'w-7 h-7 flex items-center justify-center rounded-lg text-zinc-400',
+                    canGoPrev
+                      ? 'hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer'
+                      : 'opacity-35 cursor-not-allowed'
+                  )}
                   title="Previous month"
                 >
                   <ChevronLeft className="w-4 h-4" />
@@ -294,8 +316,14 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setViewDate(new Date(year, month + 1, 1))}
-                  className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  disabled={!canGoNext}
+                  onClick={() => canGoNext && setViewDate(new Date(year, month + 1, 1))}
+                  className={cn(
+                    'w-7 h-7 flex items-center justify-center rounded-lg text-zinc-400',
+                    canGoNext
+                      ? 'hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer'
+                      : 'opacity-35 cursor-not-allowed'
+                  )}
                   title="Next month"
                 >
                   <ChevronRight className="w-4 h-4" />
@@ -346,20 +374,24 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
                         cell.date.getFullYear() === selectedDate.getFullYear() &&
                         cell.date.getMonth() === selectedDate.getMonth() &&
                         cell.date.getDate() === selectedDate.getDate()
+                      const disabledDay = isDateDisabled(cell.date)
 
                       return (
                         <button
                           key={idx}
                           type="button"
-                          onClick={() => setSelectedDate(cell.date)}
+                          disabled={disabledDay}
+                          onClick={() => !disabledDay && setSelectedDate(cell.date)}
                           className={cn(
-                            'h-8 w-full flex items-center justify-center text-xs rounded-lg transition-colors cursor-pointer',
-                            cell.isCurrentMonth
-                              ? 'text-zinc-900 dark:text-zinc-100 font-normal'
-                              : 'text-zinc-300 dark:text-zinc-700',
-                            isSelected
+                            'h-8 w-full flex items-center justify-center text-xs rounded-lg transition-colors',
+                            disabledDay
+                              ? 'text-zinc-300 dark:text-zinc-700 opacity-35 cursor-not-allowed'
+                              : cell.isCurrentMonth
+                                ? 'text-zinc-900 dark:text-zinc-100 font-normal cursor-pointer'
+                                : 'text-zinc-300 dark:text-zinc-700 cursor-pointer',
+                            isSelected && !disabledDay
                               ? 'bg-[#c0201f] text-white font-semibold shadow-xs'
-                              : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                              : !disabledDay && 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
                           )}
                         >
                           {cell.day}
@@ -374,9 +406,9 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
             {/* Right Column: Time Slots List (Scrollable, Width ~40%) */}
             <div
               ref={timeListRef}
-              className="w-36 sm:w-40 p-3 max-h-[280px] overflow-y-auto space-y-1.5 [scrollbar-width:thin]"
+              className="w-full sm:w-40 p-3 max-h-[200px] sm:max-h-[280px] overflow-y-auto space-y-1.5 [scrollbar-width:thin]"
             >
-              {timeSlots.map((time) => {
+              {effectiveTimeSlots.map((time) => {
                 const isTimeActive = time === selectedTime
                 const displayTime = formatTime12h(time)
                 return (
@@ -413,7 +445,7 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
             <button
               type="button"
               onClick={handleApply}
-              className="px-4 py-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100 bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-700 rounded-lg shadow-2xs transition-colors cursor-pointer shrink-0"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#c0201f] hover:bg-[#a01817] rounded-lg shadow-xs transition-colors cursor-pointer shrink-0"
             >
               {confirmLabel}
             </button>

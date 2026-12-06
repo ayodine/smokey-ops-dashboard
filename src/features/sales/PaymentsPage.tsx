@@ -10,6 +10,8 @@ import { supabase } from '@/lib/supabase'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { formatNaira, formatDate } from '@/lib/utils'
 import { getCanonicalOrderRef } from '@/lib/orderCanonical'
+import { type DateRange } from '@/components/ui/DateRangePicker'
+import { resolveDateRangeBounds, formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import {
   DollarSign,
   Landmark,
@@ -49,7 +51,11 @@ export const PaymentsPage: React.FC = () => {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
   const [perPage, setPerPage] = useState(50)
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
   const [selectedPayment, setSelectedPayment] = useState<PaymentRecord | null>(null)
+
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
 
   const [kpis, setKpis] = useState({
     total: 0,
@@ -63,10 +69,13 @@ export const PaymentsPage: React.FC = () => {
     else setLoading(true)
 
     try {
+      const bounds = resolveDateRangeBounds(dateRange)
+
       let q = supabase
         .from('orders')
         .select('id, customer_name, customer_email, customer_phone, paystack_ref, total, delivery_fee, payment_method, status, paid_at, created_at, notes', { count: 'exact' })
         .is('deleted_at', null)
+        .neq('status', 'pending_payment')
         .order('created_at', { ascending: false })
         .range((page - 1) * perPage, page * perPage - 1)
 
@@ -83,9 +92,18 @@ export const PaymentsPage: React.FC = () => {
         q = q.or(`id.ilike.%${s}%,customer_name.ilike.%${s}%,customer_email.ilike.%${s}%,customer_phone.ilike.%${s}%,paystack_ref.ilike.%${s}%`)
       }
 
+      if (bounds?.fromIso) {
+        q = q.gte('created_at', bounds.fromIso)
+      }
+      if (bounds?.toIso) {
+        q = q.lte('created_at', bounds.toIso)
+      }
+
       const [ordersRes, kpisRes] = await Promise.all([
         q,
-        canViewKPIs ? supabase.rpc('get_payment_kpis') : Promise.resolve({ data: null, error: null })
+        canViewKPIs && !bounds
+          ? supabase.rpc('get_payment_kpis')
+          : Promise.resolve({ data: null, error: null })
       ])
 
       if (ordersRes.error) throw ordersRes.error
@@ -96,26 +114,38 @@ export const PaymentsPage: React.FC = () => {
         setAllTransactionsCount(ordersRes.count || 0)
       }
 
-      if (canViewKPIs && kpisRes?.data) {
+      if (canViewKPIs && !bounds && kpisRes?.data) {
         setKpis(kpisRes.data)
       } else if (canViewKPIs) {
-        // Fallback KPI summation from confirmed orders
-        const { data: confirmed } = await supabase
-          .from('orders')
-          .select('total, payment_method')
-          .is('deleted_at', null)
-          .in('status', ['processing', 'shipped', 'delivered', 'paid'])
-          .not('paid_at', 'is', null)
+        const confirmedRows: Array<{ total: number | string | null; payment_method: string | null }> = []
+        for (let from = 0; from < 10000; from += 1000) {
+          let kpiQ = supabase
+            .from('orders')
+            .select('total, payment_method')
+            .is('deleted_at', null)
+            .in('status', ['processing', 'shipped', 'delivered', 'paid'])
+            .not('paid_at', 'is', null)
+            .range(from, from + 999)
 
-        if (confirmed) {
-          const sum = (m: string) => confirmed.filter(p => (p.payment_method || '').toLowerCase() === m).reduce((s, p) => s + Number(p.total || 0), 0)
-          setKpis({
-            total: confirmed.reduce((s, p) => s + Number(p.total || 0), 0),
-            bank_transfer: sum('bank_transfer'),
-            cash: sum('cash'),
-            pos: sum('pos')
-          })
+          if (bounds?.fromIso) kpiQ = kpiQ.gte('created_at', bounds.fromIso)
+          if (bounds?.toIso) kpiQ = kpiQ.lte('created_at', bounds.toIso)
+
+          const { data: batch, error: kpiErr } = await kpiQ
+          if (kpiErr || !batch) break
+          confirmedRows.push(...batch)
+          if (batch.length < 1000) break
         }
+
+        const sum = (m: string) =>
+          confirmedRows
+            .filter(p => (p.payment_method || '').toLowerCase() === m)
+            .reduce((s, p) => s + Number(p.total || 0), 0)
+        setKpis({
+          total: confirmedRows.reduce((s, p) => s + Number(p.total || 0), 0),
+          bank_transfer: sum('bank_transfer'),
+          cash: sum('cash'),
+          pos: sum('pos')
+        })
       }
     } catch (err: any) {
       console.warn('Failed to load payments:', err)
@@ -124,7 +154,7 @@ export const PaymentsPage: React.FC = () => {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [activeMethod, search, page, perPage, canViewKPIs, showToast])
+  }, [activeMethod, search, page, perPage, dateRange, canViewKPIs, showToast])
 
   useEffect(() => {
     fetchData()
@@ -291,7 +321,7 @@ export const PaymentsPage: React.FC = () => {
         <MetricCard
           title="Total Gross Revenue"
           value={loading ? '...' : formatNaira(kpis.total)}
-          description="Total confirmed customer settlement"
+          description={`Total confirmed customer settlement${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<DollarSign className="w-4 h-4 text-emerald-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Confidential Revenue"
@@ -299,7 +329,7 @@ export const PaymentsPage: React.FC = () => {
         <MetricCard
           title="Bank Transfer"
           value={loading ? '...' : formatNaira(kpis.bank_transfer)}
-          description="Manual bank transfer receipts"
+          description={`Manual bank transfer receipts${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Landmark className="w-4 h-4 text-amber-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Confidential Revenue"
@@ -307,7 +337,7 @@ export const PaymentsPage: React.FC = () => {
         <MetricCard
           title="Counter Cash"
           value={loading ? '...' : formatNaira(kpis.cash)}
-          description="Physical cash drawer intake"
+          description={`Physical cash drawer intake${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Banknote className="w-4 h-4 text-rose-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Confidential Revenue"
@@ -315,7 +345,7 @@ export const PaymentsPage: React.FC = () => {
         <MetricCard
           title="In-Store POS"
           value={loading ? '...' : formatNaira(kpis.pos)}
-          description="Card POS counter terminals"
+          description={`Card POS counter terminals${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CreditCard className="w-4 h-4 text-blue-500" />}
           isLocked={!canViewKPIs}
           lockedMessage="Confidential Revenue"
@@ -349,6 +379,12 @@ export const PaymentsPage: React.FC = () => {
         tableId="payments_table"
         exportFilename="payments_transactions.csv"
         searchable={true}
+        dateRange={dateRange}
+        externalDateFilter={true}
+        onDateRangeChange={(range) => {
+          setDateRange(range)
+          setPage(1)
+        }}
         onSearchChange={(q) => {
           setSearch(q)
           setPage(1)

@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useMemo } from 'react'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { KitchenTask } from '@/lib/smokeyData'
 import { MetricCard } from '@/components/ui/MetricCard'
@@ -13,6 +13,8 @@ import { Input } from '@/components/ui/Input'
 import { Select } from '@/components/ui/Select'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { SingleDatePicker } from '@/components/ui/SingleDatePicker'
+import { type DateRange, isWithinDateRange } from '@/components/ui/DateRangePicker'
+import { formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { formatDate } from '@/lib/utils'
 import { 
   CheckSquare, 
@@ -28,6 +30,7 @@ import {
 export const KitchenTasksPage: React.FC = () => {
   const { kitchenTasks, updateTaskStatus, createKitchenTask, availableAccounts, currentAccount, hasPermission } = useSmokeyOps()
   const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'ongoing' | 'completed'>('all')
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false)
   const [selectedTask, setSelectedTask] = useState<KitchenTask | null>(null)
@@ -45,22 +48,38 @@ export const KitchenTasksPage: React.FC = () => {
     setIsDetailsModalOpen(true)
   }
 
-  const totalTasks = kitchenTasks.length
-  const inProgressCount = kitchenTasks.filter(t => t.status === 'in_progress').length
-  const pendingCount = kitchenTasks.filter(t => t.status === 'pending').length
-  const completedCount = kitchenTasks.filter(t => t.status === 'done').length
+  const getTaskAuditDate = (t: KitchenTask) => t.due_date || ''
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
 
-  const pendingTasks = kitchenTasks.filter(t => t.status === 'pending')
-  const ongoingTasks = kitchenTasks.filter(t => t.status === 'in_progress')
-  const completedTasks = kitchenTasks.filter(t => t.status === 'done')
+  const dateFilteredTasks = useMemo(() => {
+    if (!isDateFiltered) return kitchenTasks
+    return kitchenTasks.filter(t => isWithinDateRange(getTaskAuditDate(t), dateRange))
+  }, [kitchenTasks, dateRange, isDateFiltered])
 
-  const displayedTasks = activeTab === 'pending' 
-    ? pendingTasks 
+  const totalTasks = dateFilteredTasks.length
+  const inProgressCount = dateFilteredTasks.filter(t => t.status === 'in_progress').length
+  const pendingCount = dateFilteredTasks.filter(t => t.status === 'pending').length
+  const completedCount = dateFilteredTasks.filter(t => t.status === 'done').length
+
+  const pendingTasks = dateFilteredTasks.filter(t => t.status === 'pending')
+  const ongoingTasks = dateFilteredTasks.filter(t => t.status === 'in_progress')
+  const completedTasks = dateFilteredTasks.filter(t => t.status === 'done')
+
+  const displayedTasks = activeTab === 'pending'
+    ? pendingTasks
     : activeTab === 'ongoing'
     ? ongoingTasks
-    : activeTab === 'completed' 
-    ? completedTasks 
-    : kitchenTasks
+    : activeTab === 'completed'
+    ? completedTasks
+    : dateFilteredTasks
+
+  const completedCardTitle =
+    dateRange.presetKey === 'today'
+      ? 'Completed Today'
+      : !isDateFiltered
+        ? 'Total Completed'
+        : `Completed (${periodLabel})`
 
   const handleConfirmCreate = (e: React.FormEvent) => {
     e.preventDefault()
@@ -211,25 +230,25 @@ export const KitchenTasksPage: React.FC = () => {
         <MetricCard
           title="Total Shift Tasks"
           value={totalTasks}
-          description="Delegated checklist items"
+          description={`Delegated checklist items${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CheckSquare className="w-4 h-4 text-primary" />}
         />
         <MetricCard
           title="On-going Tasks"
           value={inProgressCount}
-          description="Currently being worked"
+          description={`Currently being worked${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Clock className="w-4 h-4 text-amber-500" />}
         />
         <MetricCard
           title="Pending Start"
           value={pendingCount}
-          description="Awaiting shift operator"
+          description={`Awaiting shift operator${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<AlertTriangle className="w-4 h-4 text-blue-500" />}
         />
         <MetricCard
-          title="Completed Today"
+          title={completedCardTitle}
           value={completedCount}
-          description="Verified by shift lead"
+          description={`Verified by shift lead${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Check className="w-4 h-4 text-emerald-500" />}
         />
       </div>
@@ -240,7 +259,7 @@ export const KitchenTasksPage: React.FC = () => {
           activeTab={activeTab}
           onChange={(val) => setActiveTab(val as any)}
           tabs={[
-            { id: 'all', label: 'All Tasks', badge: kitchenTasks.length },
+            { id: 'all', label: 'All Tasks', badge: dateFilteredTasks.length },
             { id: 'pending', label: 'Pending', badge: pendingTasks.length },
             { id: 'ongoing', label: 'On-going', badge: ongoingTasks.length },
             { id: 'completed', label: 'Completed', badge: completedTasks.length },
@@ -250,21 +269,31 @@ export const KitchenTasksPage: React.FC = () => {
 
       {/* Table */}
       <DataTable
+        tableId="kitchen_tasks_table"
         data={displayedTasks}
         columns={columns}
         searchable={true}
         searchPlaceholder="Search task title or assignee..."
+        dateRange={dateRange}
+        onDateRangeChange={setDateRange}
+        externalDateFilter={true}
+        dateField={getTaskAuditDate}
         onRowClick={(task) => handleOpenDetails(task)}
         title={
-          activeTab === 'all' 
-            ? 'All Kitchen Tasks' 
-            : activeTab === 'pending' 
-            ? 'Pending Tasks' 
+          activeTab === 'all'
+            ? 'All Kitchen Tasks'
+            : activeTab === 'pending'
+            ? 'Pending Tasks'
             : activeTab === 'ongoing'
             ? 'On-going Tasks'
             : 'Completed Tasks'
         }
         exportFilename={`smokey-kitchen-tasks-${activeTab}`}
+        emptyMessage={
+          isDateFiltered
+            ? `No kitchen tasks found for ${periodLabel}.`
+            : 'Kitchen checklist tasks will appear here.'
+        }
       />
 
       {/* Create Modal */}

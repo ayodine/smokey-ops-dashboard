@@ -48,11 +48,27 @@ export interface AuthoritativeOrder {
   delivery_rescheduled_by?: string | null
   rider_name?: string | null
   rider_id?: number | string | null
-  rider_type?: 'internal' | 'third_party' | null
+  rider_type?: 'internal' | 'third_party' | 'external_third_party' | null
   third_party_provider?: string | null
   booked_fee?: number | null
   fee_evidence_path?: string | null
   fee_verify_status?: 'none' | 'pending' | 'approved' | 'flagged' | string | null
+  external_rider_status?: 'awaiting_collection' | 'collected' | string | null
+  external_rider_transferred_at?: string | null
+  external_rider_transferred_by?: string | null
+  external_rider_transfer_reason?: string | null
+  external_rider_name?: string | null
+  external_rider_phone?: string | null
+  external_rider_company?: string | null
+  external_rider_handover_staff?: string | null
+  external_rider_collected_at?: string | null
+  external_rider_payout_amount?: number | null
+  external_rider_payout_method?: 'cash' | 'bank_transfer' | 'none' | string | null
+  external_rider_payout_status?: 'pending' | 'paid' | 'not_applicable' | string | null
+  external_rider_payout_ref?: string | null
+  external_rider_payout_proof_path?: string | null
+  external_rider_paid_at?: string | null
+  external_rider_paid_by?: string | null
   packaging_status?: string | null
   packaged_at?: string | null
   packaged_by?: string | null
@@ -71,11 +87,27 @@ export interface OrderLifecycleUpdates {
   packaging_status?: string
   rider_name?: string | null
   rider_id?: number | null
-  rider_type?: 'internal' | 'third_party' | null
+  rider_type?: 'internal' | 'third_party' | 'external_third_party' | null
   third_party_provider?: string | null
   booked_fee?: number | null
   fee_evidence_path?: string | null
   fee_verify_status?: 'none' | 'pending' | 'approved' | 'flagged' | string | null
+  external_rider_status?: 'awaiting_collection' | 'collected' | string | null
+  external_rider_transferred_at?: string | null
+  external_rider_transferred_by?: string | null
+  external_rider_transfer_reason?: string | null
+  external_rider_name?: string | null
+  external_rider_phone?: string | null
+  external_rider_company?: string | null
+  external_rider_handover_staff?: string | null
+  external_rider_collected_at?: string | null
+  external_rider_payout_amount?: number | null
+  external_rider_payout_method?: string | null
+  external_rider_payout_status?: string | null
+  external_rider_payout_ref?: string | null
+  external_rider_payout_proof_path?: string | null
+  external_rider_paid_at?: string | null
+  external_rider_paid_by?: string | null
   pickup_at?: string | null
   delivered_at?: string | null
   packaged_at?: string | null
@@ -169,6 +201,7 @@ export type OrderSyncEventType =
   | 'system.low_stock'
   | 'system.accounts_updated'
   | 'system.riders_updated'
+  | 'system.connection_status'
 
 export interface OrderSyncEvent {
   event: OrderSyncEventType

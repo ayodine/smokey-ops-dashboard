@@ -2147,6 +2147,7 @@ export const SalesInventoryPage: React.FC = () => {
             searchable={true}
             searchPlaceholder="Search conversion ref, product or reason..."
             title="Stock Repackaging Record"
+            dateField={(r) => r.created_at}
             exportFilename="smokey-repackaging-history"
           />
         )}

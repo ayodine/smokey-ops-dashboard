@@ -1,8 +1,15 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useWarehouse } from '@/context/WarehouseContext'
 import { useTheme } from '@/context/ThemeContext'
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
+import {
+  isOperationalAudioMuted,
+  setOperationalAudioMuted,
+  subscribeAudioMute,
+  isOrderRingtonePlaying,
+} from '@/lib/notificationAudio'
+import { useNowTick } from '@/components/ui/OrderAgeBadge'
 import {
   Menu,
   ChevronDown,
@@ -19,7 +26,9 @@ import {
   Package,
   Truck,
   RotateCw,
-  HelpCircle
+  HelpCircle,
+  Volume2,
+  VolumeX
 } from 'lucide-react'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/Input'
@@ -38,7 +47,32 @@ export const TopNav: React.FC<TopNavProps> = ({ onOpenMobileSidebar, onOpenComma
   const { theme, toggleTheme } = useTheme()
   const [isWarehouseDropdownOpen, setIsWarehouseDropdownOpen] = useState(false)
   const [isAlertsOpen, setIsAlertsOpen] = useState(false)
-  const { systemAlerts, dismissSystemAlert, refreshSystemAlerts, hasPermission } = useSmokeyOps()
+  const {
+    systemAlerts,
+    dismissSystemAlert,
+    dismissAllSystemAlerts,
+    refreshSystemAlerts,
+    realtimeStatus,
+    lastSyncedAt,
+    isSyncRefreshing,
+    refreshAllLiveOps,
+    hasPermission,
+  } = useSmokeyOps()
+  const [isMuted, setIsMuted] = useState(() => isOperationalAudioMuted())
+  const nowMs = useNowTick(15_000)
+
+  useEffect(() => {
+    return subscribeAudioMute(setIsMuted)
+  }, [])
+
+  const syncAgeLabel = lastSyncedAt
+    ? (() => {
+        const secs = Math.max(0, Math.floor((nowMs - lastSyncedAt) / 1000))
+        if (secs < 10) return 'just now'
+        if (secs < 60) return `${secs}s ago`
+        return `${Math.floor(secs / 60)}m ago`
+      })()
+    : 'initializing'
   const [isAddFacilityModalOpen, setIsAddFacilityModalOpen] = useState(false)
   const [facilitySearchQuery, setFacilitySearchQuery] = useState('')
   const [facilityForm, setFacilityForm] = useState({
@@ -108,6 +142,69 @@ export const TopNav: React.FC<TopNavProps> = ({ onOpenMobileSidebar, onOpenComma
 
       {/* Right Header Utilities (Cloudflare Kumo Toolbar) */}
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
+        {/* Live Sync Control */}
+        <button
+          type="button"
+          data-kumo-component="Button"
+          onClick={() => void refreshAllLiveOps()}
+          disabled={isSyncRefreshing}
+          title={`Realtime: ${realtimeStatus} • Last synced ${syncAgeLabel} • Click to force refresh`}
+          className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium text-kumo-subtle hover:text-kumo-default hover:bg-kumo-tint transition-colors cursor-pointer"
+        >
+          <span
+            className={cn(
+              'w-1.5 h-1.5 rounded-full shrink-0',
+              realtimeStatus === 'offline' || realtimeStatus === 'disconnected'
+                ? 'bg-red-500'
+                : realtimeStatus === 'connecting' || isSyncRefreshing
+                ? 'bg-zinc-400 animate-pulse'
+                : 'bg-emerald-500'
+            )}
+          />
+          <span>
+            {isSyncRefreshing
+              ? 'Syncing'
+              : realtimeStatus === 'offline'
+              ? 'Offline'
+              : realtimeStatus === 'disconnected'
+              ? 'Offline'
+              : realtimeStatus === 'connecting'
+              ? 'Syncing'
+              : 'Live'}
+          </span>
+          {isSyncRefreshing && <RotateCw className="w-3 h-3 text-kumo-subtle animate-spin" />}
+        </button>
+
+        {/* Sound Alert Mute Toggle */}
+        <button
+          type="button"
+          data-kumo-component="Button"
+          onClick={() => setOperationalAudioMuted(!isMuted)}
+          aria-label={isMuted ? 'Unmute order alert chimes' : 'Mute order alert chimes'}
+          title={
+            isMuted
+              ? 'Order alert audio muted (click to unmute)'
+              : isOrderRingtonePlaying()
+              ? 'Silence active ringtone & mute future chimes'
+              : 'Mute incoming order audio chimes'
+          }
+          className={cn(
+            'size-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer relative',
+            isMuted
+              ? 'text-kumo-strong hover:bg-kumo-tint'
+              : 'text-kumo-subtle hover:text-kumo-default hover:bg-kumo-tint'
+          )}
+        >
+          {isMuted ? (
+            <>
+              <VolumeX className="w-4 h-4 text-kumo-strong" />
+              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-zinc-400" />
+            </>
+          ) : (
+            <Volume2 className="w-4 h-4" />
+          )}
+        </button>
+
         {/* System Notifications Bell */}
         <div className="relative">
           <button
@@ -136,14 +233,25 @@ export const TopNav: React.FC<TopNavProps> = ({ onOpenMobileSidebar, onOpenComma
                       {systemAlerts.length} Active
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={refreshSystemAlerts}
-                    title="Refresh alerts feed"
-                    className="size-6 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                  >
-                    <RotateCw className="w-3 h-3" />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {systemAlerts.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={dismissAllSystemAlerts}
+                        className="px-2 py-1 text-[11px] font-medium rounded-md text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                      >
+                        Dismiss all
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={refreshSystemAlerts}
+                      title="Refresh alerts feed"
+                      className="size-6 flex items-center justify-center rounded text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                    >
+                      <RotateCw className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
                 <div className="text-xs max-h-[380px] overflow-y-auto p-3 space-y-2.5 bg-white dark:bg-zinc-900">
                   {systemAlerts.length === 0 ? (

@@ -28,7 +28,8 @@ import {
 import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import {
   getCanonicalOrderRef,
-  deduplicateByOrderRef
+  deduplicateByOrderRef,
+  getEffectiveRiderDeliveryFee,
 } from '@/lib/orderCanonical'
 import { cn, formatNaira } from '@/lib/utils'
 
@@ -52,13 +53,13 @@ export interface PipelineOrder {
   totalAmount: number
   portions: number
   channel: 'Website Storefront' | 'In Store Checkout' | 'Direct WhatsApp'
-  fulfillmentMode?: 'Instant Delivery' | 'Scheduled Pre-order' | 'Store Pick-up' | '3rd-Party Courier (3PL)'
+  fulfillmentMode?: 'Instant Delivery' | 'Scheduled Pre-order' | 'Store Pick-up' | '3rd-Party Courier (3PL)' | 'External Third Party (Customer Rider)'
   hasStock: boolean
   currentStage: PipelineStage
   paymentRef: string
   batchId?: string
   riderName?: string
-  riderType?: 'in_house' | 'third_party' | 'store_pickup'
+  riderType?: 'in_house' | 'third_party' | 'store_pickup' | 'external_third_party'
   isPayoutCleared?: boolean
   destinationAddress: string
   etaMinutes?: number
@@ -375,6 +376,7 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
     websiteOrders,
     packagingQueue,
     logisticsDeliveries,
+    externalThirdPartyOrders,
     scheduledOrders,
     storePickups,
     productionBatches,
@@ -397,24 +399,33 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
     const status = String(row.fulfillment_status || row.order_status || row.status || 'in_intake').toLowerCase()
 
     // Cross-reference live operational queues from SmokeyOpsContext using canonical order reference
+    const matchedExternal = externalThirdPartyOrders?.find((e) => getCanonicalOrderRef(e) === orderRef)
     const matchedDelivery = logisticsDeliveries?.find((d) => getCanonicalOrderRef(d) === orderRef)
     const matchedPkg = packagingQueue?.find((p) => getCanonicalOrderRef(p) === orderRef)
     const matchedSched = scheduledOrders?.find((s) => getCanonicalOrderRef(s) === orderRef)
     const matchedPickup = storePickups?.find((p) => getCanonicalOrderRef(p) === orderRef)
 
     const rawDeliveryType = String(row.delivery_type || row.fulfillment_type || '').toLowerCase()
+    const isExternalThirdPartyOrder =
+      Boolean(matchedExternal) ||
+      String(row.rider_type || '').toLowerCase() === 'external_third_party'
+
     const isPickupOrder =
-      Boolean(matchedPickup) ||
-      rawDeliveryType.includes('pickup') ||
-      rawDeliveryType.includes('pick-up') ||
-      rawDeliveryType.includes('pick_up') ||
-      status === 'ready_for_pickup' ||
-      status === 'picked_up'
+      !isExternalThirdPartyOrder && (
+        Boolean(matchedPickup) ||
+        rawDeliveryType.includes('pickup') ||
+        rawDeliveryType.includes('pick-up') ||
+        rawDeliveryType.includes('pick_up') ||
+        status === 'ready_for_pickup' ||
+        status === 'picked_up'
+      )
 
     const isThirdPartyOrder =
-      matchedDelivery?.rider_type === 'third_party' ||
-      rawDeliveryType.includes('third_party') ||
-      rawDeliveryType.includes('3pl')
+      !isExternalThirdPartyOrder && (
+        matchedDelivery?.rider_type === 'third_party' ||
+        rawDeliveryType.includes('third_party') ||
+        rawDeliveryType.includes('3pl')
+      )
 
     const isScheduledOrder =
       Boolean(matchedSched) ||
@@ -423,17 +434,22 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
 
     const fulfillmentMode: PipelineOrder['fulfillmentMode'] = isPickupOrder
       ? 'Store Pick-up'
+      : isExternalThirdPartyOrder
+      ? 'External Third Party (Customer Rider)'
       : isThirdPartyOrder
       ? '3rd-Party Courier (3PL)'
       : isScheduledOrder
       ? 'Scheduled Pre-order'
       : 'Instant Delivery'
 
-    const assignedRiderName =
-      matchedDelivery?.assigned_rider ||
-      row.rider_name ||
-      row.assigned_rider ||
-      (isPickupOrder ? 'Store Counter Pickup' : 'Unassigned')
+    const assignedRiderName = isExternalThirdPartyOrder
+      ? (matchedExternal?.external_rider_name
+          ? `External Rider: ${matchedExternal.external_rider_name}`
+          : (row.external_rider_name ? `External Rider: ${row.external_rider_name}` : 'External Third Party (Awaiting Rider)'))
+      : (matchedDelivery?.assigned_rider ||
+        row.rider_name ||
+        row.assigned_rider ||
+        (isPickupOrder ? 'Store Counter Pickup' : 'Unassigned'))
 
     // Determine whether rider payout or 3PL courier fee is verified/cleared
     const matchedRiderObj = riders?.find(
@@ -441,6 +457,8 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
     )
     const isPayoutCleared = isPickupOrder
       ? true
+      : isExternalThirdPartyOrder
+      ? (matchedExternal?.external_rider_payout_status === 'paid' || row.external_rider_payout_status === 'paid')
       : isThirdPartyOrder
       ? matchedDelivery?.fee_verify_status === 'approved' || Boolean((matchedDelivery as any)?.payout_cleared)
       : matchedDelivery
@@ -658,11 +676,11 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
       currentStage,
       paymentRef: row.payment_reference || `pay_${orderRef.toLowerCase()}`,
       riderName: assignedRiderName,
-      riderType: isPickupOrder ? 'store_pickup' : isThirdPartyOrder ? 'third_party' : 'in_house',
+      riderType: isPickupOrder ? 'store_pickup' : isExternalThirdPartyOrder ? 'external_third_party' : isThirdPartyOrder ? 'third_party' : 'in_house',
       isPayoutCleared,
       destinationAddress: row.address || row.delivery_address || matchedDelivery?.address || (isPickupOrder ? 'In-Store Pickup Counter' : 'Lagos, Nigeria'),
       otpCode: String((matchedPickup as any)?.pickup_code || '5842'),
-      deliveryFee: Number(row.delivery_fee ?? matchedDelivery?.delivery_fee) || 0,
+      deliveryFee: getEffectiveRiderDeliveryFee(matchedDelivery || row, Number(row.delivery_fee) || 0),
       history
     }
   }
@@ -673,6 +691,7 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
       ...(scheduledOrders || []),
       ...(packagingQueue || []),
       ...(storePickups || []),
+      ...(externalThirdPartyOrders || []),
       ...(logisticsDeliveries || [])
     ]
     if (combinedRaw.length === 0) return []
@@ -705,6 +724,7 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
     websiteOrders,
     packagingQueue,
     logisticsDeliveries,
+    externalThirdPartyOrders,
     scheduledOrders,
     storePickups,
     productionBatches,
@@ -958,6 +978,7 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
   const dynamicWorkflowLinks = useMemo(() => {
     const q = activeOrder ? `?search=${encodeURIComponent(activeOrder.id)}` : ''
     const isPickup = activeOrder?.fulfillmentMode === 'Store Pick-up'
+    const isExternal3P = activeOrder?.fulfillmentMode === 'External Third Party (Customer Rider)'
     const is3PL = activeOrder?.fulfillmentMode === '3rd-Party Courier (3PL)'
     const isScheduled = activeOrder?.fulfillmentMode === 'Scheduled Pre-order'
 
@@ -975,10 +996,14 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
       packagingQueue: `/production/packaging${q}`,
       logisticsDispatch: isPickup
         ? `/logistics/pickup${q}`
+        : isExternal3P
+        ? `/logistics/external-third-party${q}`
         : is3PL
         ? `/logistics/third-party${q}`
         : `/logistics/board${q}`,
-      payoutSettlement: is3PL
+      payoutSettlement: isExternal3P
+        ? `/logistics/external-third-party${q}`
+        : is3PL
         ? `/logistics/third-party${q}`
         : isPickup
         ? `/logistics/pickup${q}`
@@ -2456,7 +2481,9 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
                             <>
                               <WorkflowTaskRow
                                 title={
-                                  activeOrder?.riderType === 'third_party'
+                                  activeOrder?.riderType === 'external_third_party'
+                                    ? 'Await Customer Rider Collection'
+                                    : activeOrder?.riderType === 'third_party'
                                     ? 'Book 3PL External Courier'
                                     : 'Assign Rider or External Courier'
                                 }
@@ -2481,7 +2508,9 @@ export const OrderWorkflowCanvasOverlay: React.FC = () => {
                               />
                               <WorkflowTaskRow
                                 title={
-                                  activeOrder?.riderType === 'third_party'
+                                  activeOrder?.riderType === 'external_third_party'
+                                    ? 'Pay Out External Rider Fee'
+                                    : activeOrder?.riderType === 'third_party'
                                     ? 'Verify & Clear 3PL Courier Fee'
                                     : 'Clear Rider Payout'
                                 }

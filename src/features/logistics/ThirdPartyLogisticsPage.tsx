@@ -1,9 +1,17 @@
-import React, { useState, useMemo, useEffect } from 'react'
+import React, { useState, useMemo, useEffect, useCallback } from 'react'
 import { useSmokeyOps, isRenderableEvidenceUrl } from '@/context/SmokeyOpsContext'
 import { ThirdPartyWeeklySummary, LogisticsDelivery } from '@/lib/smokeyData'
 import { getCanonicalOrderRef } from '@/lib/orderCanonical'
+import { toSortableTimestamp } from '@/lib/dateFilterUtils'
+import {
+  getThirdPartyAuditDate,
+  filterThirdPartyDeliveriesByDateRange,
+  computeThirdPartyMetrics,
+  buildThirdPartyWeeklySummaries,
+} from '@/lib/thirdPartyMetrics'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
+import { OrderLocationBanner } from '@/components/ui/OrderLocationBanner'
 import { StatusBadge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { TableActionButton } from '@/components/ui/TableActionButton'
@@ -11,8 +19,14 @@ import { PageHeader } from '@/components/ui/PageHeader'
 import { Dialog } from '@/components/ui/Dialog'
 import { Input } from '@/components/ui/Input'
 import { KumoTabs } from '@/components/ui/Tabs'
+import { type DateRange } from '@/components/ui/DateRangePicker'
 import { formatNaira, formatDate, cleanOrderNotes, cn } from '@/lib/utils'
 import { openImageSafe, downloadImage } from '@/lib/imageUtils'
+import {
+  countMatchingOrderSearchRows,
+  useOrderSearchRedirect,
+  useSyncedOrderSearchParam,
+} from '@/hooks/useOrderSearchRedirect'
 import { 
   Building, 
   TrendingDown, 
@@ -28,7 +42,8 @@ import {
   Download,
   ZoomIn,
   ZoomOut,
-  X
+  X,
+  RefreshCw
 } from 'lucide-react'
 
 export const ThirdPartyLogisticsPage: React.FC = () => {
@@ -41,11 +56,23 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
   } = useSmokeyOps()
   const [activeTab, setActiveTab] = useState<'verification' | 'variance'>('verification')
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'approved' | 'flagged'>('all')
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
+  const [searchQuery, setSearchQuery] = useSyncedOrderSearchParam()
+  const [isRefreshing, setIsRefreshing] = useState(false)
   const [isEvidenceModalOpen, setIsEvidenceModalOpen] = useState(false)
   const [selectedDelivery, setSelectedDelivery] = useState<LogisticsDelivery | null>(null)
   const [verificationNote, setVerificationNote] = useState('')
   const [isLightboxOpen, setIsLightboxOpen] = useState(false)
   const [isImageZoomed, setIsImageZoomed] = useState(false)
+
+  const handleRefresh = useCallback(async () => {
+    setIsRefreshing(true)
+    try {
+      await refreshThirdPartyDeliveries()
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [refreshThirdPartyDeliveries])
 
   useEffect(() => {
     if (!isEvidenceModalOpen) {
@@ -103,80 +130,57 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
       }
     }
     return Array.from(map.values()).sort((a, b) => {
-      const dateDiff = String(b.dispatch_date || '').localeCompare(String(a.dispatch_date || ''))
-      if (dateDiff !== 0) return dateDiff
+      const tsDiff =
+        toSortableTimestamp(getThirdPartyAuditDate(b)) -
+        toSortableTimestamp(getThirdPartyAuditDate(a))
+      if (tsDiff !== 0) return tsDiff
       return Number(b.order_id || b.id || 0) - Number(a.order_id || a.id || 0)
     })
   }, [thirdPartyDeliveries, logisticsDeliveries])
 
-  // Filtered deliveries based on audit status sub-tabs
+  const dateFilteredDeliveries = useMemo(
+    () => filterThirdPartyDeliveriesByDateRange(tpDeliveries, dateRange),
+    [tpDeliveries, dateRange]
+  )
+
+  const metrics = useMemo(
+    () => computeThirdPartyMetrics(dateFilteredDeliveries, dateRange),
+    [dateFilteredDeliveries, dateRange]
+  )
+
+  // Filtered deliveries based on audit status sub-tabs within the active date range
   const filteredDeliveries = useMemo(() => {
-    if (statusFilter === 'all') return tpDeliveries
+    if (statusFilter === 'all') return dateFilteredDeliveries
     if (statusFilter === 'pending') {
-      return tpDeliveries.filter(d => d.fee_verify_status === 'pending' || d.fee_verify_status === 'none')
+      return dateFilteredDeliveries.filter(
+        d => d.fee_verify_status === 'pending' || d.fee_verify_status === 'none'
+      )
     }
-    return tpDeliveries.filter(d => d.fee_verify_status === statusFilter)
-  }, [tpDeliveries, statusFilter])
+    return dateFilteredDeliveries.filter(d => d.fee_verify_status === statusFilter)
+  }, [dateFilteredDeliveries, statusFilter])
 
-  // Dynamic grouping by Monday–Sunday calendar week
-  const effectiveWeeklySummaries = useMemo<ThirdPartyWeeklySummary[]>(() => {
-    if (tpDeliveries.length === 0) return []
+  // Dynamic grouping by local Monday–Sunday calendar week for the selected date range
+  const effectiveWeeklySummaries = useMemo(
+    () => buildThirdPartyWeeklySummaries(dateFilteredDeliveries),
+    [dateFilteredDeliveries]
+  )
 
-    const weekMap = new Map<string, LogisticsDelivery[]>()
+  const visibleMatchCount = useMemo(
+    () => countMatchingOrderSearchRows(filteredDeliveries, searchQuery),
+    [filteredDeliveries, searchQuery]
+  )
 
-    for (const d of tpDeliveries) {
-      const dateRaw = d.dispatch_date || d.pickup_at || d.delivered_at || new Date().toISOString()
-      const dt = new Date(dateRaw)
-      const validDate = isNaN(dt.getTime()) ? new Date() : dt
-      const day = validDate.getDay() // 0 = Sun, 1 = Mon ...
-      const diffToMon = (day === 0 ? -6 : 1) - day
-      const mon = new Date(validDate)
-      mon.setDate(validDate.getDate() + diffToMon)
-      const sun = new Date(mon)
-      sun.setDate(mon.getDate() + 6)
-      const fmt = (x: Date) => x.toISOString().split('T')[0]
-      const key = `${fmt(mon)}_${fmt(sun)}`
-      if (!weekMap.has(key)) weekMap.set(key, [])
-      weekMap.get(key)!.push(d)
-    }
-
-    const summaries: ThirdPartyWeeklySummary[] = []
-    for (const [key, dels] of weekMap.entries()) {
-      const [start, end] = key.split('_')
-      const orderFees = dels.reduce((acc, d) => acc + (d.delivery_fee || 0), 0)
-      const bookedFees = dels.reduce((acc, d) => acc + (d.booked_fee || 0), 0)
-      const lossCount = dels.filter(d => (d.delivery_fee || 0) < (d.booked_fee || 0)).length
-      const gainCount = dels.filter(d => (d.delivery_fee || 0) > (d.booked_fee || 0)).length
-      const evenCount = dels.length - lossCount - gainCount
-
-      const startFormatted = new Date(start).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-      const endFormatted = new Date(end).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
-
-      summaries.push({
-        week_start: start,
-        week_end: end,
-        label: `${startFormatted} – ${endFormatted}`,
-        delivery_count: dels.length,
-        order_fees: orderFees,
-        booked_fees: bookedFees,
-        net: orderFees - bookedFees,
-        loss_count: lossCount,
-        gain_count: gainCount,
-        even_count: evenCount,
-      })
-    }
-
-    return summaries.sort((a, b) => b.week_start.localeCompare(a.week_start))
-  }, [tpDeliveries])
-
-  // Cumulative KPIs
-  const totalDeliveriesCount = tpDeliveries.length
-  const totalOrderFees = tpDeliveries.reduce((acc, d) => acc + (d.delivery_fee || 0), 0)
-  const totalBookedFees = tpDeliveries.reduce((acc, d) => acc + (d.booked_fee || 0), 0)
-  const netVariance = totalOrderFees - totalBookedFees
-  const pendingAuditCount = tpDeliveries.filter(d => d.fee_verify_status === 'pending' || d.fee_verify_status === 'none').length
-  const approvedCount = tpDeliveries.filter(d => d.fee_verify_status === 'approved').length
-  const flaggedCount = tpDeliveries.filter(d => d.fee_verify_status === 'flagged').length
+  const {
+    resolution: orderRedirectResolution,
+    dismiss: dismissOrderRedirect,
+  } = useOrderSearchRedirect({
+    currentPage: 'third_party',
+    searchQuery,
+    visibleMatchCount,
+    isDateFiltered: metrics.isFiltered,
+    currentTab: statusFilter,
+    enabled: activeTab === 'verification' && !isRefreshing,
+  })
 
   const handleOpenEvidence = (d: LogisticsDelivery) => {
     setSelectedDelivery(d)
@@ -267,6 +271,16 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
         </div>
       ),
       sortValue: (d) => d.order_ref,
+    },
+    {
+      key: 'audit_date',
+      header: 'Date',
+      accessor: (d) => (
+        <span className="text-xs text-kumo-subtle font-sans whitespace-nowrap">
+          {formatDate(getThirdPartyAuditDate(d))}
+        </span>
+      ),
+      sortValue: (d) => toSortableTimestamp(getThirdPartyAuditDate(d)),
     },
     {
       key: 'customer',
@@ -403,33 +417,66 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
       <PageHeader
         title="Third Party Delivery & Invoice Audit"
         subtitle="Monitor delivery charges billed to customers versus actual courier fees invoiced by delivery partners."
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => void handleRefresh()}
+            disabled={isRefreshing}
+            leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />}
+          >
+            {isRefreshing ? 'Refreshing...' : 'Refresh'}
+          </Button>
+        }
       />
 
-      {/* KPI Stat Strip */}
+      {/* Reactive KPI Stat Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <MetricCard
           title="Courier Deliveries"
-          value={`${totalDeliveriesCount} trips`}
-          description={pendingAuditCount > 0 ? `${pendingAuditCount} pending audit` : "All invoices settled"}
+          value={`${metrics.totalDeliveriesCount} trips`}
+          description={
+            metrics.pendingAuditCount > 0
+              ? `${metrics.pendingAuditCount} pending audit${metrics.isFiltered ? ` • ${metrics.periodLabel}` : ''}`
+              : metrics.isFiltered
+                ? `All invoices settled • ${metrics.periodLabel}`
+                : 'All invoices settled'
+          }
           icon={<Building className="w-4 h-4 text-zinc-500" />}
         />
         <MetricCard
           title="Customer Delivery Fees"
-          value={formatNaira(totalOrderFees)}
-          description="Collected on website / POS"
+          value={formatNaira(metrics.totalOrderFees)}
+          description={metrics.isFiltered ? `Website / POS • ${metrics.periodLabel}` : 'Collected on website / POS'}
           icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
         />
         <MetricCard
           title="Courier Booked Payouts"
-          value={formatNaira(totalBookedFees)}
-          description="Invoices billed by couriers"
+          value={formatNaira(metrics.totalBookedFees)}
+          description={metrics.isFiltered ? `Courier invoices • ${metrics.periodLabel}` : 'Invoices billed by couriers'}
           icon={<Receipt className="w-4 h-4 text-zinc-500" />}
         />
         <MetricCard
           title="Fee Variance"
-          value={formatNaira(netVariance)}
-          description={netVariance === 0 ? "No fee variance / balanced" : (netVariance < 0 ? "Delivery subsidy absorbed" : "Positive margin realized")}
-          icon={netVariance === 0 ? <Scale className="w-4 h-4 text-zinc-500" /> : (netVariance < 0 ? <TrendingDown className="w-4 h-4 text-zinc-500" /> : <TrendingUp className="w-4 h-4 text-zinc-500" />)}
+          value={formatNaira(metrics.netVariance)}
+          description={
+            `${
+              metrics.netVariance === 0
+                ? 'No fee variance / balanced'
+                : metrics.netVariance < 0
+                  ? 'Delivery subsidy absorbed'
+                  : 'Positive margin realized'
+            }${metrics.isFiltered ? ` • ${metrics.periodLabel}` : ''}`
+          }
+          icon={
+            metrics.netVariance === 0 ? (
+              <Scale className="w-4 h-4 text-zinc-500" />
+            ) : metrics.netVariance < 0 ? (
+              <TrendingDown className="w-4 h-4 text-zinc-500" />
+            ) : (
+              <TrendingUp className="w-4 h-4 text-zinc-500" />
+            )
+          }
         />
       </div>
 
@@ -439,7 +486,7 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
           activeTab={activeTab}
           onChange={(val: string) => setActiveTab(val as any)}
           tabs={[
-            { id: 'verification', label: 'Deliveries', badge: tpDeliveries.length },
+            { id: 'verification', label: 'Deliveries', badge: metrics.totalDeliveriesCount },
             { id: 'variance', label: 'Weekly Summary', badge: effectiveWeeklySummaries.length },
           ]}
         />
@@ -449,11 +496,21 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
       <div>
         {activeTab === 'variance' ? (
           <DataTable
+            tableId="third_party_weekly_summary"
             data={effectiveWeeklySummaries}
             columns={weeklyColumns}
             searchable={false}
+            enableDateFilter={true}
+            dateRange={dateRange}
+            onDateRangeChange={setDateRange}
+            externalDateFilter={true}
             title="Weekly Fee Summary"
             exportFilename="smokey-3pl-weekly-variance"
+            emptyMessage={
+              metrics.isFiltered
+                ? `No third-party weekly summaries found for ${metrics.periodLabel}.`
+                : 'Third-party weekly fee summaries will appear here.'
+            }
           />
         ) : (
           <div className="space-y-3">
@@ -464,22 +521,48 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
                 activeTab={statusFilter}
                 onChange={(val: string) => setStatusFilter(val as any)}
                 tabs={[
-                  { id: 'all', label: 'All Deliveries', badge: tpDeliveries.length },
-                  { id: 'pending', label: 'Pending Audit', badge: pendingAuditCount },
-                  { id: 'approved', label: 'Approved', badge: approvedCount },
-                  { id: 'flagged', label: 'Flagged', badge: flaggedCount },
+                  { id: 'all', label: 'All Deliveries', badge: metrics.totalDeliveriesCount },
+                  { id: 'pending', label: 'Pending Audit', badge: metrics.pendingAuditCount },
+                  { id: 'approved', label: 'Approved', badge: metrics.approvedCount },
+                  { id: 'flagged', label: 'Flagged', badge: metrics.flaggedCount },
                 ]}
               />
             </div>
 
+            {/* Smart Cross-Page & Same-Page Order Location Hint */}
+            <OrderLocationBanner
+              resolution={orderRedirectResolution}
+              onDismiss={dismissOrderRedirect}
+              onSamePageAction={(res) => {
+                if (res.samePageHint === 'clear_date_filter') {
+                  setDateRange({ start: null, end: null, presetKey: 'all' })
+                } else {
+                  setStatusFilter('all')
+                }
+              }}
+            />
+
             <DataTable
+              tableId="third_party_deliveries_verification"
               data={filteredDeliveries}
               columns={verificationColumns}
               searchable={true}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
               searchPlaceholder="Search order ref, customer, address, or courier..."
               title="Outsourced Delivery"
               exportFilename="smokey-3pl-deliveries-verification"
+              dateRange={dateRange}
+              onDateRangeChange={setDateRange}
+              externalDateFilter={true}
+              dateField={getThirdPartyAuditDate}
+              isLoading={isRefreshing && tpDeliveries.length === 0}
               onRowClick={(d) => handleOpenEvidence(d)}
+              emptyMessage={
+                metrics.isFiltered
+                  ? `No third-party deliveries found for ${metrics.periodLabel}.`
+                  : 'Third-party courier deliveries and invoices will appear here.'
+              }
             />
           </div>
         )}
@@ -563,6 +646,14 @@ export const ThirdPartyLogisticsPage: React.FC = () => {
                   <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Ordered Meals</span>
                   <span className="text-zinc-900 dark:text-zinc-100 font-medium flex-1 leading-snug">{selectedDelivery?.items_summary}</span>
                 </div>
+                {selectedDelivery && getThirdPartyAuditDate(selectedDelivery) && (
+                  <div className="flex items-start text-[13px]">
+                    <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Delivery / Dispatch Date</span>
+                    <span className="text-zinc-900 dark:text-zinc-100 font-medium">
+                      {formatDate(getThirdPartyAuditDate(selectedDelivery))}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 

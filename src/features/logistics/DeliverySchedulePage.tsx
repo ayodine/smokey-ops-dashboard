@@ -4,6 +4,7 @@ import { useSmokeyOps } from '@/context/SmokeyOpsContext'
 import { ScheduledOrder } from '@/lib/smokeyData'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
+import { OrderLocationBanner } from '@/components/ui/OrderLocationBanner'
 import { StatusBadge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { TableActionButton } from '@/components/ui/TableActionButton'
@@ -11,8 +12,18 @@ import { PageHeader } from '@/components/ui/PageHeader'
 import { KumoTabs } from '@/components/ui/Tabs'
 import { Tooltip } from '@/components/ui/Tooltip'
 import { type DateRange, isWithinDateRange } from '@/components/ui/DateRangePicker'
+import { formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { formatNaira, formatDate, cleanOrderNotes } from '@/lib/utils'
+import { parseOpsTimestamp } from '@/lib/orderCanonical'
 import { Dialog } from '@/components/ui/Dialog'
+import { ScheduleCountdownBadge, useNowTick } from '@/components/ui/OrderAgeBadge'
+import { CopyableText } from '@/components/ui/CopyableText'
+import { buildScheduledReminderMessage, buildWhatsAppUrl } from '@/lib/whatsappTemplates'
+import {
+  countMatchingOrderSearchRows,
+  useOrderSearchRedirect,
+  useSyncedOrderSearchParam,
+} from '@/hooks/useOrderSearchRedirect'
 import { 
   CalendarDays, 
   Clock, 
@@ -23,7 +34,8 @@ import {
   Play,
   ArrowUpRight,
   Truck,
-  Eye
+  Eye,
+  MessageCircle
 } from 'lucide-react'
 
 export const DeliverySchedulePage: React.FC = () => {
@@ -31,9 +43,14 @@ export const DeliverySchedulePage: React.FC = () => {
   const canEditSchedule = hasPermission('perm_schedule_edit')
   const [activeTab, setActiveTab] = useState<'all' | 'ready' | 'queued'>('all')
   const [releaseFeedback, setReleaseFeedback] = useState<string | null>(null)
-  const [dateRange, setDateRange] = useState<DateRange | null>(null)
+  const [dateRange, setDateRange] = useState<DateRange>({ start: null, end: null, presetKey: 'all' })
+  const [searchQuery, setSearchQuery] = useSyncedOrderSearchParam()
   const [selectedScheduledOrder, setSelectedScheduledOrder] = useState<ScheduledOrder | null>(null)
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false)
+  const nowMs = useNowTick(30_000)
+
+  const periodLabel = useMemo(() => formatDateRangeLabel(dateRange), [dateRange])
+  const isDateFiltered = periodLabel !== 'All Records'
 
   const handleOpenDetails = (o: ScheduledOrder) => {
     setSelectedScheduledOrder(o)
@@ -41,9 +58,9 @@ export const DeliverySchedulePage: React.FC = () => {
   }
 
   const activeOrdersForKPI = useMemo(() => {
-    if (!dateRange) return scheduledOrders
+    if (!isDateFiltered) return scheduledOrders
     return scheduledOrders.filter(o => isWithinDateRange(o.scheduled_delivery_at, dateRange))
-  }, [scheduledOrders, dateRange])
+  }, [scheduledOrders, dateRange, isDateFiltered])
 
   const totalScheduled = activeOrdersForKPI.length
   const readyToStartCount = activeOrdersForKPI.filter(o => o.can_start_schedule && o.order_status === 'payment_confirmed').length
@@ -54,7 +71,7 @@ export const DeliverySchedulePage: React.FC = () => {
     const now = Date.now()
     const validDiffs = activeOrdersForKPI
       .map(o => {
-        const ts = new Date(o.scheduled_delivery_at).getTime()
+        const ts = parseOpsTimestamp(o.scheduled_delivery_at)
         return !isNaN(ts) ? Math.max(0, (ts - now) / (1000 * 60 * 60 * 24)) : 0
       })
     const avg = validDiffs.reduce((a, b) => a + b, 0) / validDiffs.length
@@ -66,6 +83,22 @@ export const DeliverySchedulePage: React.FC = () => {
     if (activeTab === 'queued') return activeOrdersForKPI.filter(o => o.order_status === 'in_queue' || o.order_status === 'dispatched')
     return activeOrdersForKPI
   }, [activeOrdersForKPI, activeTab])
+
+  const visibleMatchCount = useMemo(
+    () => countMatchingOrderSearchRows(filteredOrders, searchQuery),
+    [filteredOrders, searchQuery]
+  )
+
+  const {
+    resolution: orderRedirectResolution,
+    dismiss: dismissOrderRedirect,
+  } = useOrderSearchRedirect({
+    currentPage: 'delivery_schedule',
+    searchQuery,
+    visibleMatchCount,
+    isDateFiltered,
+    currentTab: activeTab,
+  })
 
   const handleAutoReleaseAll = () => {
     const count = autoReleaseDuePreOrders()
@@ -81,7 +114,9 @@ export const DeliverySchedulePage: React.FC = () => {
     {
       key: 'order_ref',
       header: 'Order Ref',
-      accessor: (o) => <span className="font-medium text-xs text-kumo-strong font-sans">{o.order_ref}</span>,
+      accessor: (o) => (
+        <CopyableText value={o.order_ref} label="Order Ref" className="font-medium text-xs text-kumo-strong font-sans" />
+      ),
       sortValue: (o) => o.order_ref,
     },
     {
@@ -110,7 +145,12 @@ export const DeliverySchedulePage: React.FC = () => {
       key: 'scheduled_delivery_at',
       header: 'Scheduled Slot',
       accessor: (o) => (
-        <span className="text-xs font-medium text-kumo-strong font-sans">{formatDate(o.scheduled_delivery_at)}</span>
+        <div className="space-y-1">
+          <span className="text-xs font-medium text-kumo-strong font-sans block">{formatDate(o.scheduled_delivery_at)}</span>
+          {o.order_status === 'payment_confirmed' && (
+            <ScheduleCountdownBadge scheduledAt={o.scheduled_delivery_at} nowMs={nowMs} />
+          )}
+        </div>
       ),
       sortValue: (o) => o.scheduled_delivery_at,
     },
@@ -143,45 +183,71 @@ export const DeliverySchedulePage: React.FC = () => {
     {
       key: 'actions',
       header: 'Action',
-      defaultWidth: 200,
-      accessor: (o) => (
-        <div onClick={e => e.stopPropagation()} className="shrink-0 flex items-center gap-1.5">
-          {o.order_status === 'in_queue' ? (
-            <Tooltip content="Open Packaging Execution & Pack Queue table">
-              <Link
-                to="/production/packaging"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-zinc-800 bg-zinc-100 hover:bg-zinc-200/70 border border-zinc-200 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-200 rounded-lg transition-colors group font-sans whitespace-nowrap shrink-0 shadow-2xs"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
-                <span>In Packaging Queue</span>
-                <ArrowUpRight className="w-3 h-3 text-zinc-500 opacity-60 group-hover:opacity-100 transition-opacity" />
-              </Link>
-            </Tooltip>
-          ) : o.order_status === 'dispatched' ? (
-            <Tooltip content="View live dispatch status on logistics board">
-              <Link
-                to="/logistics/board"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-zinc-800 bg-zinc-100 hover:bg-zinc-200/70 border border-zinc-200 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-200 rounded-lg transition-colors group font-sans whitespace-nowrap shrink-0 shadow-2xs"
-              >
-                <Truck className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
-                <span>Track Dispatch</span>
-                <ArrowUpRight className="w-3 h-3 text-zinc-500 opacity-60 group-hover:opacity-100 transition-opacity" />
-              </Link>
-            </Tooltip>
-          ) : canEditSchedule ? (
-            <Tooltip content="Send scheduled order to packaging queue">
-              <TableActionButton
-                variant="primary"
-                icon={<Play className="fill-current" />}
-                iconStrokeWidth={2}
-                onClick={() => startScheduledOrder(o.id)}
-              >
-                Send to Packaging
-              </TableActionButton>
-            </Tooltip>
-          ) : null}
-        </div>
-      ),
+      defaultWidth: 220,
+      accessor: (o) => {
+        const waUrl =
+          o.order_status === 'payment_confirmed'
+            ? buildWhatsAppUrl(
+                o.phone,
+                buildScheduledReminderMessage({
+                  customerName: o.customer_name,
+                  orderRef: o.order_ref,
+                  scheduledLabel: formatDate(o.scheduled_delivery_at),
+                })
+              )
+            : null
+        return (
+          <div onClick={e => e.stopPropagation()} className="shrink-0 flex items-center gap-1.5">
+            {o.order_status === 'in_queue' ? (
+              <Tooltip content="Open Packaging Execution & Pack Queue table">
+                <Link
+                  to={`/production/packaging?q=${encodeURIComponent(o.order_ref)}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-zinc-800 bg-zinc-100 hover:bg-zinc-200/70 border border-zinc-200 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-200 rounded-lg transition-colors group font-sans whitespace-nowrap shrink-0 shadow-2xs"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
+                  <span>In Packaging Queue</span>
+                  <ArrowUpRight className="w-3 h-3 text-zinc-500 opacity-60 group-hover:opacity-100 transition-opacity" />
+                </Link>
+              </Tooltip>
+            ) : o.order_status === 'dispatched' ? (
+              <Tooltip content="View live dispatch status on logistics board">
+                <Link
+                  to={`/logistics/board?q=${encodeURIComponent(o.order_ref)}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-zinc-800 bg-zinc-100 hover:bg-zinc-200/70 border border-zinc-200 dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-200 rounded-lg transition-colors group font-sans whitespace-nowrap shrink-0 shadow-2xs"
+                >
+                  <Truck className="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-400" />
+                  <span>Track Dispatch</span>
+                  <ArrowUpRight className="w-3 h-3 text-zinc-500 opacity-60 group-hover:opacity-100 transition-opacity" />
+                </Link>
+              </Tooltip>
+            ) : canEditSchedule ? (
+              <>
+                <Tooltip content="Send scheduled order to packaging queue">
+                  <TableActionButton
+                    variant="primary"
+                    icon={<Play className="fill-current" />}
+                    iconStrokeWidth={2}
+                    onClick={() => startScheduledOrder(o.id)}
+                  >
+                    Send to Packaging
+                  </TableActionButton>
+                </Tooltip>
+                {waUrl && (
+                  <a
+                    href={waUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Send WhatsApp schedule confirmation"
+                    className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-lg border border-kumo-line bg-kumo-surface hover:bg-kumo-control text-kumo-subtle hover:text-emerald-600 dark:hover:text-emerald-400 shadow-2xs transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                  </a>
+                )}
+              </>
+            ) : null}
+          </div>
+        )
+      },
     },
   ]
 
@@ -217,25 +283,31 @@ export const DeliverySchedulePage: React.FC = () => {
         <MetricCard
           title="Scheduled Orders"
           value={totalScheduled}
-          description="Advance delivery slots"
+          description={`Advance delivery slots${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CalendarDays className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'all'}
+          onClick={() => setActiveTab('all')}
         />
         <MetricCard
           title="Ready to Start Pack"
           value={readyToStartCount}
-          description="Due for release today"
+          description={`Due for release${isDateFiltered ? ` • ${periodLabel}` : ' today'}`}
           icon={<Play className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'ready'}
+          onClick={() => setActiveTab('ready')}
         />
         <MetricCard
           title="Released to Packaging"
           value={queuedCount}
-          description="Sent to packaging table"
+          description={`Sent to packaging table${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<CheckCircle2 className="w-4 h-4 text-zinc-500" />}
+          isActive={activeTab === 'queued'}
+          onClick={() => setActiveTab('queued')}
         />
         <MetricCard
           title="Average Schedule Horizon"
           value={averageHorizonLabel}
-          description="Advance notice window"
+          description={`Advance notice window${isDateFiltered ? ` • ${periodLabel}` : ''}`}
           icon={<Clock className="w-4 h-4 text-zinc-500" />}
         />
       </div>
@@ -253,17 +325,40 @@ export const DeliverySchedulePage: React.FC = () => {
         />
       </div>
 
+      {/* Smart Cross-Page & Same-Page Order Location Hint */}
+      <OrderLocationBanner
+        resolution={orderRedirectResolution}
+        onDismiss={dismissOrderRedirect}
+        onSamePageAction={(res) => {
+          if (res.samePageHint === 'clear_date_filter') {
+            setDateRange({ start: null, end: null, presetKey: 'all' })
+          } else {
+            setActiveTab('all')
+          }
+        }}
+      />
+
       {/* Table */}
       <DataTable
+        tableId="delivery_schedule_table"
         data={filteredOrders}
         columns={columns}
         searchable={true}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
         searchPlaceholder="Search scheduled customer or reference..."
         title="Scheduled Delivery Order"
         exportFilename="smokey-delivery-schedules"
+        dateRange={dateRange}
+        externalDateFilter={true}
+        dateField={(o) => o.scheduled_delivery_at}
         onDateRangeChange={setDateRange}
         onRowClick={(o) => handleOpenDetails(o)}
-        emptyMessage="Advance pre-orders scheduled by customers for future dates will appear here."
+        emptyMessage={
+          isDateFiltered
+            ? `No scheduled delivery orders found for ${periodLabel}.`
+            : 'Advance pre-orders scheduled by customers for future dates will appear here.'
+        }
       />
 
       {/* Scheduled Order Details Modal */}

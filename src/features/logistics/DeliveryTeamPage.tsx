@@ -41,7 +41,8 @@ import {
   UserCheck,
   Eye,
   EyeOff,
-  RefreshCw
+  RefreshCw,
+  ClipboardList
 } from 'lucide-react'
 
 export const DeliveryTeamPage: React.FC = () => {
@@ -65,8 +66,8 @@ export const DeliveryTeamPage: React.FC = () => {
   const [modalTab, setModalTab] = useState<'ledger' | 'trips'>('ledger')
   const [isDisbursing, setIsDisbursing] = useState(false)
 
-  // Streamlined Driver Onboarding Form State
-  const [newDriverForm, setNewDriverForm] = useState({
+  // Streamlined Rider Onboarding Form State
+  const [newRiderForm, setNewRiderForm] = useState({
     rider_name: '',
     username: '',
     phone: '',
@@ -134,7 +135,7 @@ export const DeliveryTeamPage: React.FC = () => {
 
   const handleNameChange = (val: string) => {
     const slug = val.toLowerCase().replace(/[^a-z0-9]/g, '')
-    setNewDriverForm(prev => ({
+    setNewRiderForm(prev => ({
       ...prev,
       rider_name: val,
       username: prev.username || (slug ? `rider.${slug}` : ''),
@@ -142,9 +143,9 @@ export const DeliveryTeamPage: React.FC = () => {
     }))
   }
 
-  const handleOnboardDriver = (e: React.FormEvent) => {
+  const handleOnboardRider = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newDriverForm.rider_name || !newDriverForm.phone) return
+    if (!newRiderForm.rider_name || !newRiderForm.phone) return
     const nextStaffId = generateNextStaffId('rider', [
       ...availableAccounts,
       ...riders.map(r => ({
@@ -157,20 +158,20 @@ export const DeliveryTeamPage: React.FC = () => {
     ])
     const numericSeq = parseInt(nextStaffId.replace(/\D/g, ''), 10)
     const riderUserId = !isNaN(numericSeq) && numericSeq > 0 ? numericSeq : Math.floor(600 + Math.random() * 300)
-    const formattedName = newDriverForm.rider_name.toUpperCase().startsWith('RIDER ')
-      ? newDriverForm.rider_name.toUpperCase()
-      : `RIDER ${newDriverForm.rider_name.toUpperCase()}`
-    const resolvedUsername = (newDriverForm.username || formattedName.toLowerCase().replace(/[^a-z0-9]/g, '')).trim().toLowerCase()
-    const resolvedEmail = (newDriverForm.email || `${resolvedUsername}@smokeyhut.com`).trim().toLowerCase()
-    const resolvedPassword = newDriverForm.password || `Smk@${Math.floor(1000 + Math.random() * 9000)}!`
+    const formattedName = newRiderForm.rider_name.toUpperCase().startsWith('RIDER ')
+      ? newRiderForm.rider_name.toUpperCase()
+      : `RIDER ${newRiderForm.rider_name.toUpperCase()}`
+    const resolvedUsername = (newRiderForm.username || formattedName.toLowerCase().replace(/[^a-z0-9]/g, '')).trim().toLowerCase()
+    const resolvedEmail = (newRiderForm.email || `${resolvedUsername}@smokeyhut.com`).trim().toLowerCase()
+    const resolvedPassword = newRiderForm.password || `Smk@${Math.floor(1000 + Math.random() * 9000)}!`
 
     addRiderProfile({
       rider_user_id: riderUserId,
       rider_name: formattedName,
-      phone: newDriverForm.phone.trim(),
+      phone: newRiderForm.phone.trim(),
       email: resolvedEmail,
       staff_id: nextStaffId,
-      operating_hub: newDriverForm.operating_hub,
+      operating_hub: newRiderForm.operating_hub,
       date_joined: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
       rating: 5.0,
       on_time_rate: 100,
@@ -195,9 +196,9 @@ export const DeliveryTeamPage: React.FC = () => {
       roleLabel: 'Delivery Rider',
       rider_user_id: riderUserId,
       staff_id: nextStaffId,
-      phone: newDriverForm.phone.trim(),
-      assigned_hub: newDriverForm.operating_hub,
-      shift_schedule: newDriverForm.shift_schedule,
+      phone: newRiderForm.phone.trim(),
+      assigned_hub: newRiderForm.operating_hub,
+      shift_schedule: newRiderForm.shift_schedule,
       department: 'Logistics',
       status: 'active',
       permissions: ['perm_rider_portal'],
@@ -205,7 +206,7 @@ export const DeliveryTeamPage: React.FC = () => {
     })
 
     setIsOnboardModalOpen(false)
-    setNewDriverForm({
+    setNewRiderForm({
       rider_name: '',
       username: '',
       phone: '',
@@ -234,6 +235,7 @@ export const DeliveryTeamPage: React.FC = () => {
       }
     })
     logisticsDeliveries.forEach(d => {
+      if (d.rider_type !== 'internal') return
       if (!d.assigned_rider || d.assigned_rider === 'Unassigned') return
       if ((d.assigned_rider_id !== undefined && Number(d.assigned_rider_id) === Number(selectedRider.rider_user_id)) ||
           (d.assigned_rider && d.assigned_rider.toLowerCase().trim() === normName)) {
@@ -241,7 +243,7 @@ export const DeliveryTeamPage: React.FC = () => {
       }
     })
     return Array.from(map.values())
-  }, [selectedRider, logisticsDeliveries])
+  }, [selectedRider, logisticsDeliveries, riders])
 
   const riderTripColumns: ColumnDef<LogisticsDelivery>[] = [
     {
@@ -336,7 +338,7 @@ export const DeliveryTeamPage: React.FC = () => {
   const columns: ColumnDef<RiderPayout>[] = [
     {
       key: 'rider_name',
-      header: 'Driver',
+      header: 'Rider',
       accessor: (r) => (
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 font-bold text-xs flex items-center justify-center shrink-0">
@@ -449,7 +451,7 @@ export const DeliveryTeamPage: React.FC = () => {
         if (r.pending_payout > 0) {
           return (
             <span className="inline-flex items-center px-2.5 py-1 text-[11px] font-semibold bg-zinc-100 text-zinc-900 border border-zinc-300 dark:bg-zinc-800 dark:text-zinc-100 dark:border-zinc-700 rounded-lg whitespace-nowrap shrink-0">
-              Pay Driver: {formatNaira(r.pending_payout)}
+              Pay Rider: {formatNaira(r.pending_payout)}
             </span>
           )
         }
@@ -464,10 +466,19 @@ export const DeliveryTeamPage: React.FC = () => {
     {
       key: 'actions',
       header: 'Action',
-      defaultWidth: 160,
+      defaultWidth: 235,
       accessor: (r) => {
         return (
           <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
+            <Tooltip content={`Open trip & performance audit for ${r.rider_name}`}>
+              <TableActionButton
+                variant="secondary"
+                leftIcon={<ClipboardList />}
+                onClick={() => navigate(`/logistics/riders/audit?rider=${r.rider_user_id}`)}
+              >
+                Audit
+              </TableActionButton>
+            </Tooltip>
             {r.pending_payout > 0 ? (
               hasPermission('perm_rider_payout') ? (
                 <Tooltip content="Audit completed trips and disburse payout">
@@ -505,16 +516,26 @@ export const DeliveryTeamPage: React.FC = () => {
         title="In-House Delivery Riders"
         subtitle="Manage in-house riders, active trip assignments, earnings audits, and payout disbursements."
         actions={
-          (hasPermission('perm_rider_payout') || hasPermission('perm_shifts') || hasPermission('perm_users')) ? (
+          <div className="flex items-center gap-2.5 flex-wrap">
             <Button
-              variant="primary"
-              onClick={() => setIsOnboardModalOpen(true)}
-              leftIcon={<UserPlus className="w-4 h-4" />}
+              variant="secondary"
+              onClick={() => navigate('/logistics/riders/audit')}
+              leftIcon={<ClipboardList className="w-4 h-4" />}
               className="h-10 px-4 text-[13px] font-semibold shadow-xs"
             >
-              Onboard In-House Rider
+              Audit
             </Button>
-          ) : undefined
+            {(hasPermission('perm_rider_payout') || hasPermission('perm_shifts') || hasPermission('perm_users')) && (
+              <Button
+                variant="primary"
+                onClick={() => setIsOnboardModalOpen(true)}
+                leftIcon={<UserPlus className="w-4 h-4" />}
+                className="h-10 px-4 text-[13px] font-semibold shadow-xs"
+              >
+                Onboard In-House Rider
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -533,7 +554,7 @@ export const DeliveryTeamPage: React.FC = () => {
           icon={<Bike className="w-4 h-4 text-zinc-500" />}
         />
         <MetricCard
-          title="Pending Driver Payouts"
+          title="Pending Rider Payouts"
           value={formatNaira(totalPendingPayout)}
           description="Delivery fees owed for completed trips"
           icon={<DollarSign className="w-4 h-4 text-zinc-500" />}
@@ -552,7 +573,7 @@ export const DeliveryTeamPage: React.FC = () => {
           activeTab={activeTab}
           onChange={(val: string) => setActiveTab(val as any)}
           tabs={[
-            { id: 'all', label: 'All Drivers', badge: totalRiders },
+            { id: 'all', label: 'All Riders', badge: totalRiders },
             { id: 'on_trip', label: 'On Road', badge: onTripCount },
             { id: 'active', label: 'Available', badge: availableCount },
             { id: 'pending_payout', label: 'Pending Payout', badge: pendingPayoutCount > 0 ? pendingPayoutCount : undefined },
@@ -571,23 +592,40 @@ export const DeliveryTeamPage: React.FC = () => {
         onRowClick={(r) => handleOpenAccount(r, 'ledger')}
       />
 
-      {/* DRIVER ACCOUNT & PROFILE DETAIL MODAL — Desaturated Grey Layout with Clean Aligned Rows */}
+      {/* RIDER ACCOUNT & PROFILE DETAIL MODAL — Desaturated Grey Layout with Clean Aligned Rows */}
       <Dialog
         isOpen={isAccountModalOpen}
         onClose={() => setIsAccountModalOpen(false)}
-        title={`Driver Account: ${selectedRider?.rider_name || 'Driver'}`}
-        description="Comprehensive earnings audit, completed trip reconciliation, and verified driver profile."
+        title={`Rider Account: ${selectedRider?.rider_name || 'Rider'}`}
+        description="Comprehensive earnings audit, completed trip reconciliation, and verified rider profile."
         maxWidth="2xl"
         footer={
-          <div className="flex items-center justify-between w-full">
-            <Button
-              variant="secondary"
-              size="md"
-              type="button"
-              onClick={() => setIsAccountModalOpen(false)}
-            >
-              Close
-            </Button>
+          <div className="flex items-center justify-between w-full gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="md"
+                type="button"
+                onClick={() => setIsAccountModalOpen(false)}
+              >
+                Close
+              </Button>
+              {selectedRider && (
+                <Button
+                  variant="outline"
+                  size="md"
+                  type="button"
+                  leftIcon={<ClipboardList className="w-4 h-4" />}
+                  onClick={() => {
+                    const id = selectedRider.rider_user_id
+                    setIsAccountModalOpen(false)
+                    navigate(`/logistics/riders/audit?rider=${id}`)
+                  }}
+                >
+                  Full Trip Audit
+                </Button>
+              )}
+            </div>
             {selectedRider && (selectedRider.pending_payout || 0) > 0 && (
               hasPermission('perm_rider_payout') ? (
                 <Button
@@ -611,7 +649,7 @@ export const DeliveryTeamPage: React.FC = () => {
         }
       >
         <div className="space-y-4 font-sans text-xs">
-          {/* Driver Sub-Tabs */}
+          {/* Rider Sub-Tabs */}
           <div>
             <KumoTabs
               activeTab={modalTab}
@@ -627,17 +665,17 @@ export const DeliveryTeamPage: React.FC = () => {
           {/* TAB 1: EARNINGS & AUDIT LEDGER */}
           {modalTab === 'ledger' && selectedRider && (
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden divide-y divide-zinc-200 dark:divide-zinc-800 shadow-2xs">
-              {/* Section 1: Driver Profile & Fleet Assignment */}
+              {/* Section 1: Rider Profile & Fleet Assignment */}
               <div className="p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[12px] font-bold text-zinc-900 dark:text-zinc-100 uppercase tracking-wider">
-                    Driver Profile & Vehicle
+                    Rider Profile & Vehicle
                   </span>
                 </div>
 
                 <div className="space-y-2.5 pt-1">
                   <div className="flex items-start text-[13px]">
-                    <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Driver Name</span>
+                    <span className="w-40 sm:w-52 shrink-0 text-zinc-500 dark:text-zinc-400 font-normal">Rider Name</span>
                     <span className="text-zinc-900 dark:text-zinc-100 font-semibold">
                       {selectedRider.rider_name} {selectedRider.staff_id ? `(${selectedRider.staff_id})` : ''}
                     </span>
@@ -765,7 +803,7 @@ export const DeliveryTeamPage: React.FC = () => {
                     <span className="w-40 sm:w-52 shrink-0 text-zinc-900 dark:text-zinc-100 font-bold">Outstanding Payout Owed</span>
                     <span className="text-zinc-900 dark:text-zinc-100 font-mono font-bold">
                       {(selectedRider.pending_payout || 0) > 0
-                        ? `Pay Driver ${formatNaira(selectedRider.pending_payout || 0)}`
+                        ? `Pay Rider ${formatNaira(selectedRider.pending_payout || 0)}`
                         : 'Settled (₦0.00)'}
                     </span>
                   </div>
@@ -801,17 +839,17 @@ export const DeliveryTeamPage: React.FC = () => {
             <Button variant="secondary" size="md" type="button" onClick={() => setIsOnboardModalOpen(false)}>
               Close
             </Button>
-            <Button variant="primary" size="md" type="submit" form="onboard-driver-form">
+            <Button variant="primary" size="md" type="submit" form="onboard-rider-form">
               Save &amp; Onboard Rider
             </Button>
           </div>
         }
       >
-        <form id="onboard-driver-form" onSubmit={handleOnboardDriver} className="space-y-4 font-sans text-xs">
+        <form id="onboard-rider-form" onSubmit={handleOnboardRider} className="space-y-4 font-sans text-xs">
           <Input
             label="Rider Full Name"
             placeholder="e.g. Yusuf Alabi"
-            value={newDriverForm.rider_name}
+            value={newRiderForm.rider_name}
             onChange={(e) => handleNameChange(e.target.value)}
             required
           />
@@ -820,16 +858,16 @@ export const DeliveryTeamPage: React.FC = () => {
             <Input
               label="Sign-in Username / Handle"
               placeholder="e.g. rider.yusuf"
-              value={newDriverForm.username}
-              onChange={(e) => setNewDriverForm({ ...newDriverForm, username: e.target.value })}
+              value={newRiderForm.username}
+              onChange={(e) => setNewRiderForm({ ...newRiderForm, username: e.target.value })}
               required
             />
 
             <Input
               label="Phone Number"
               placeholder="08012345678"
-              value={newDriverForm.phone}
-              onChange={(e) => setNewDriverForm({ ...newDriverForm, phone: e.target.value })}
+              value={newRiderForm.phone}
+              onChange={(e) => setNewRiderForm({ ...newRiderForm, phone: e.target.value })}
               required
             />
           </div>
@@ -838,8 +876,8 @@ export const DeliveryTeamPage: React.FC = () => {
             label="Email Address"
             type="email"
             placeholder="yusuf.courier@smokeyhut.com"
-            value={newDriverForm.email}
-            onChange={(e) => setNewDriverForm({ ...newDriverForm, email: e.target.value })}
+            value={newRiderForm.email}
+            onChange={(e) => setNewRiderForm({ ...newRiderForm, email: e.target.value })}
           />
 
           <div className="space-y-1">
@@ -847,26 +885,26 @@ export const DeliveryTeamPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <div className="relative flex-1">
                 <Input
-                  type={newDriverForm.showPassword ? 'text' : 'password'}
-                  value={newDriverForm.password}
-                  onChange={(e) => setNewDriverForm({ ...newDriverForm, password: e.target.value })}
+                  type={newRiderForm.showPassword ? 'text' : 'password'}
+                  value={newRiderForm.password}
+                  onChange={(e) => setNewRiderForm({ ...newRiderForm, password: e.target.value })}
                   required
                   className="pr-10 font-mono text-xs"
                 />
                 <button
                   type="button"
-                  onClick={() => setNewDriverForm(p => ({ ...p, showPassword: !p.showPassword }))}
+                  onClick={() => setNewRiderForm(p => ({ ...p, showPassword: !p.showPassword }))}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-kumo-subtle hover:text-kumo-strong transition-colors cursor-pointer"
-                  title={newDriverForm.showPassword ? 'Hide password' : 'Show password'}
+                  title={newRiderForm.showPassword ? 'Hide password' : 'Show password'}
                 >
-                  {newDriverForm.showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {newRiderForm.showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setNewDriverForm(p => ({ ...p, password: `Smk@${Math.floor(1000 + Math.random() * 9000)}!` }))}
+                onClick={() => setNewRiderForm(p => ({ ...p, password: `Smk@${Math.floor(1000 + Math.random() * 9000)}!` }))}
                 className="shrink-0 h-9 px-3"
                 title="Generate new password"
               >
@@ -880,8 +918,8 @@ export const DeliveryTeamPage: React.FC = () => {
             <div className="space-y-1">
               <label className="block text-xs font-medium text-kumo-strong">Operating Hub / Facility</label>
               <select
-                value={newDriverForm.operating_hub}
-                onChange={(e) => setNewDriverForm({ ...newDriverForm, operating_hub: e.target.value })}
+                value={newRiderForm.operating_hub}
+                onChange={(e) => setNewRiderForm({ ...newRiderForm, operating_hub: e.target.value })}
                 className="w-full h-9 rounded-lg border border-kumo-line bg-kumo-base px-3 text-xs text-kumo-strong focus:outline-hidden focus:ring-1 focus:ring-primary"
               >
                 {facilities.map(f => (
@@ -896,8 +934,8 @@ export const DeliveryTeamPage: React.FC = () => {
             <div className="space-y-1">
               <label className="block text-xs font-medium text-kumo-strong">Shift Schedule</label>
               <select
-                value={newDriverForm.shift_schedule}
-                onChange={(e) => setNewDriverForm({ ...newDriverForm, shift_schedule: e.target.value })}
+                value={newRiderForm.shift_schedule}
+                onChange={(e) => setNewRiderForm({ ...newRiderForm, shift_schedule: e.target.value })}
                 className="w-full h-9 rounded-lg border border-kumo-line bg-kumo-base px-3 text-xs text-kumo-strong focus:outline-hidden focus:ring-1 focus:ring-primary"
               >
                 <option value="Day Delivery Dispatch (8:00 AM - 6:00 PM)">Day Delivery Dispatch (8:00 AM - 6:00 PM)</option>

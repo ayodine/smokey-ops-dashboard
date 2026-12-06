@@ -149,7 +149,7 @@ export const SYSTEM_ROLE_CONFIGS: RoleConfig[] = [
   {
     id: 'manager',
     label: 'Operations Manager',
-    description: 'Supervises kitchen shifts, approves spoilage write-offs, modifies recipes, and reviews driver payouts.',
+    description: 'Supervises kitchen shifts, approves spoilage write-offs, modifies recipes, and reviews rider payouts.',
     badgeClass: 'bg-purple-500/10 text-purple-700 border-purple-500/20 dark:text-purple-400',
     permissions: ROLE_DEFAULT_PERMISSIONS['manager']
   },
@@ -184,7 +184,7 @@ export const SYSTEM_ROLE_CONFIGS: RoleConfig[] = [
   {
     id: 'rider',
     label: 'Delivery Rider',
-    description: 'Driver portal view restricted to accepted dispatch orders, customer drop-off verification, and payout earnings.',
+    description: 'Rider portal view restricted to accepted dispatch orders, customer drop-off verification, and payout earnings.',
     badgeClass: 'bg-emerald-500/10 text-emerald-700 border-emerald-500/20 dark:text-emerald-400',
     permissions: ROLE_DEFAULT_PERMISSIONS['rider']
   }

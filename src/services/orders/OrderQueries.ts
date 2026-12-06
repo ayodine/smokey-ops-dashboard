@@ -51,6 +51,22 @@ const ORDER_SELECT_COLUMNS = [
   'booked_fee',
   'fee_evidence_path',
   'fee_verify_status',
+  'external_rider_status',
+  'external_rider_transferred_at',
+  'external_rider_transferred_by',
+  'external_rider_transfer_reason',
+  'external_rider_name',
+  'external_rider_phone',
+  'external_rider_company',
+  'external_rider_handover_staff',
+  'external_rider_collected_at',
+  'external_rider_payout_amount',
+  'external_rider_payout_method',
+  'external_rider_payout_status',
+  'external_rider_payout_ref',
+  'external_rider_payout_proof_path',
+  'external_rider_paid_at',
+  'external_rider_paid_by',
   'packaging_status',
   'packaged_at',
   'packaged_by',
@@ -167,12 +183,13 @@ export class OrderQueries {
         .neq('status', 'refunded')
         .neq('status', 'pending_payment')
 
-      // 1. Exclude Store Pickup orders from Dispatch Board queries (preserving NULL columns)
+      // 1. Exclude Store Pickup & External Third Party orders from Dispatch Board queries (preserving NULL columns)
       query = query
         .or('delivery_zone.is.null,delivery_zone.not.ilike.%pickup%')
         .or('delivery_address.is.null,delivery_address.not.ilike.%pickup%')
         .or('delivery_address.is.null,delivery_address.not.ilike.%counter%')
-        .or('delivery_status.is.null,delivery_status.not.in.("Ready for Pickup",ready_for_pickup,Collected,collected)')
+        .or('delivery_status.is.null,delivery_status.not.in.("Ready for Pickup",ready_for_pickup,Collected,collected,"External Rider Pickup")')
+        .or('rider_type.is.null,rider_type.neq.external_third_party')
 
       // 2. Status/Tab Filter
       if (filters?.tab === 'delivered') {
@@ -232,7 +249,7 @@ export class OrderQueries {
       const rawItems = (data || []) as unknown as AuthoritativeOrder[]
       const hasMore = rawItems.length > limit
       const sliced = hasMore ? rawItems.slice(0, limit) : rawItems
-      const items = sliced.filter(o => !isStorePickupOrder(o))
+      const items = sliced.filter(o => !isStorePickupOrder(o) && o.rider_type !== 'external_third_party')
       const lastItem = sliced[sliced.length - 1]
       const nextCursor: OrderCursor | null = hasMore && lastItem ? {
         createdAt: lastItem.created_at,
@@ -267,7 +284,10 @@ export class OrderQueries {
       if (filters?.tab === 'history') {
         query = query.in('packaging_status', ['packaged', 'dispatched'])
       } else if (filters?.tab !== 'all') {
-        query = query.in('packaging_status', ['ready_for_fulfillment', 'in_packaging'])
+        query = query
+          .neq('status', 'delivered')
+          .is('packaged_at', null)
+          .in('packaging_status', ['ready_for_fulfillment', 'in_packaging'])
       }
 
       const q = filters?.search?.trim()
@@ -662,7 +682,7 @@ export class OrderQueries {
       }
 
       const rawItems = (data || []) as unknown as AuthoritativeOrder[]
-      const items = rawItems.filter(o => !isStorePickupOrder(o))
+      const items = rawItems.filter(o => !isStorePickupOrder(o) && o.rider_type !== 'external_third_party')
       const totalCount = count !== null && count !== undefined ? count : items.length
       const totalPages = Math.max(1, Math.ceil(totalCount / limit))
 
@@ -680,6 +700,7 @@ export class OrderQueries {
     search?: string
     page?: number
     limit?: number
+    dateRange?: { from?: string; to?: string; fromIso?: string; toIso?: string }
   }): Promise<ServerPaginatedResult<AuthoritativeOrder>> {
     const page = Math.max(1, params.page || 1)
     const limit = Math.max(1, params.limit || 50)
@@ -701,6 +722,14 @@ export class OrderQueries {
         query = query.or(
           `customer_name.ilike.%${q}%,customer_phone.ilike.%${q}%,delivery_address.ilike.%${q}%,id.ilike.%${q}%,notes.ilike.%${q}%`
         )
+      }
+
+      const { fromIso, toIso } = resolveQueryIsoBounds(params.dateRange)
+      if (fromIso) {
+        query = query.gte('created_at', fromIso)
+      }
+      if (toIso) {
+        query = query.lte('created_at', toIso)
       }
 
       query = query
@@ -776,6 +805,49 @@ export class OrderQueries {
   }
 
   /**
+   * Screen Query: Complete Store Pickup Counter History & Audit
+   * Fetches all active and completed store pickup orders directly from Postgres
+   * in 500-row pages without global 1,000-order queue truncation.
+   */
+  static async getAllStorePickups(): Promise<AuthoritativeOrder[]> {
+    const pageSize = 500
+    const maxRows = 5000
+    const allItems: AuthoritativeOrder[] = []
+
+    try {
+      for (let from = 0; from < maxRows; from += pageSize) {
+        const to = from + pageSize - 1
+        const { data, error } = await supabase
+          .from('orders')
+          .select(ORDER_SELECT_COLUMNS)
+          .is('deleted_at', null)
+          .neq('status', 'pending_payment')
+          .neq('status', 'cancelled')
+          .neq('status', 'refunded')
+          .or('delivery_zone.ilike.%pickup%,delivery_address.ilike.%pickup%,delivery_status.eq.Ready for Pickup,delivery_status.eq.Collected,channel.eq.Walk-in POS')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+
+        if (error) {
+          console.error('[OrderQueries.getAllStorePickups] Query error:', error.message)
+          break
+        }
+
+        const pageItems = (data || []) as unknown as AuthoritativeOrder[]
+        allItems.push(...pageItems)
+        if (pageItems.length < pageSize) {
+          break
+        }
+      }
+      return allItems
+    } catch (err) {
+      console.error('[OrderQueries.getAllStorePickups] Exception:', err)
+      return allItems
+    }
+  }
+
+  /**
    * Screen Query: Third Party Delivery & Invoice Audit
    * Fetches all historical and active third-party courier orders directly from Postgres
    * in 500-row pages without fresh-start cutoff or global queue truncation.
@@ -805,6 +877,49 @@ export class OrderQueries {
           break
         }
 
+        const pageItems = ((data || []) as unknown as AuthoritativeOrder[])
+          .filter(o => o.rider_type !== 'external_third_party')
+        allItems.push(...pageItems)
+        if ((data || []).length < pageSize) {
+          break
+        }
+      }
+      return allItems
+    } catch (err) {
+      console.error('[OrderQueries.getThirdPartyDeliveries] Exception:', err)
+      return allItems
+    }
+  }
+
+  /**
+   * Screen Query: External Third Party (Customer's Own Rider & Fee Payouts)
+   * Fetches all orders transferred to external_third_party directly from Postgres.
+   */
+  static async getExternalThirdPartyOrders(): Promise<AuthoritativeOrder[]> {
+    const pageSize = 500
+    const maxRows = 5000
+    const allItems: AuthoritativeOrder[] = []
+
+    try {
+      for (let from = 0; from < maxRows; from += pageSize) {
+        const to = from + pageSize - 1
+        const { data, error } = await supabase
+          .from('orders')
+          .select(ORDER_SELECT_COLUMNS)
+          .is('deleted_at', null)
+          .neq('status', 'cancelled')
+          .neq('status', 'refunded')
+          .neq('status', 'pending_payment')
+          .eq('rider_type', 'external_third_party')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+
+        if (error) {
+          console.error('[OrderQueries.getExternalThirdPartyOrders] Query error:', error.message)
+          break
+        }
+
         const pageItems = (data || []) as unknown as AuthoritativeOrder[]
         allItems.push(...pageItems)
         if (pageItems.length < pageSize) {
@@ -813,7 +928,7 @@ export class OrderQueries {
       }
       return allItems
     } catch (err) {
-      console.error('[OrderQueries.getThirdPartyDeliveries] Exception:', err)
+      console.error('[OrderQueries.getExternalThirdPartyOrders] Exception:', err)
       return allItems
     }
   }

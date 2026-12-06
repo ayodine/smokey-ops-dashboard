@@ -77,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
     packagingQueue,
     logisticsDeliveries,
     thirdPartyDeliveries,
+    externalThirdPartyOrders,
     scheduledOrders,
     storePickups,
     thirdPartySummaries
@@ -130,6 +131,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
     const thirdPartyCount = thirdPartyDeliveries.length > 0
       ? thirdPartyDeliveries.length
       : logisticsDeliveries.filter(d => d.rider_type === 'third_party').length
+    const externalThirdPartyPendingCount = externalThirdPartyOrders.filter(o => o.external_rider_status !== 'collected').length
     const salesBadgeCount = liveSalesProducts.length || salesProducts.length
 
     const allSections: NavSection[] = [
@@ -153,6 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
         items: [
           { label: 'Discount & Promo Codes', href: '/promo/codes' },
           { label: 'Homepage Banners', href: '/promo/banners' },
+          { label: 'Pop-up & Ad Banners', href: '/promo/popups' },
           { label: 'Offer & Promo', href: '/promo/offers' },
         ],
       },
@@ -199,6 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
           { label: 'In-House Riders', href: '/logistics/riders', badge: riders.length },
           { label: 'Store Pickup Counter', href: '/logistics/pickup', badge: pendingPickupsCount > 0 ? pendingPickupsCount : undefined },
           { label: 'Third Party Delivery', href: '/logistics/third-party', badge: thirdPartyCount > 0 ? thirdPartyCount : undefined },
+          { label: 'External Third Party', href: '/logistics/external-third-party', badge: externalThirdPartyPendingCount > 0 ? externalThirdPartyPendingCount : undefined },
         ],
       },
       {
@@ -244,6 +248,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isMobileOpen, onCloseMobile, o
     packagingProducts.length,
     logisticsDeliveries,
     thirdPartyDeliveries,
+    externalThirdPartyOrders,
     scheduledOrders,
     riders.length,
     storePickups,

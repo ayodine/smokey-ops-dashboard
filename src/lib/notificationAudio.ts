@@ -41,6 +41,41 @@ let currentOrderRingtone: {
   stop: () => void
 } | null = null
 
+export const AUDIO_MUTE_STORAGE_KEY = 'smokey_ops_audio_muted_v1'
+const audioMuteListeners = new Set<(muted: boolean) => void>()
+
+export function isOperationalAudioMuted(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return localStorage.getItem(AUDIO_MUTE_STORAGE_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function setOperationalAudioMuted(muted: boolean): void {
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(AUDIO_MUTE_STORAGE_KEY, muted ? 'true' : 'false')
+    } catch {}
+  }
+  if (muted) {
+    stopOrderRingtone()
+  }
+  audioMuteListeners.forEach((listener) => {
+    try {
+      listener(muted)
+    } catch {}
+  })
+}
+
+export function subscribeAudioMute(listener: (muted: boolean) => void): () => void {
+  audioMuteListeners.add(listener)
+  return () => {
+    audioMuteListeners.delete(listener)
+  }
+}
+
 /**
  * Verify that a user is currently authenticated and not on the sign-in / auth page
  * before playing any operational audio alert or sending desktop notifications.
@@ -87,6 +122,7 @@ export function isOrderRingtonePlaying(): boolean {
  */
 export function playOrderRingtone5s() {
   if (!isUserSignedInAndOnDashboard()) return
+  if (isOperationalAudioMuted()) return
   try {
     const ctx = getAudioContext()
     if (!ctx) return
@@ -153,6 +189,7 @@ export function playOrderRingtone5s() {
  */
 export function playAlertChime(type: 'order' | 'warning' | 'info' | 'success' = 'order') {
   if (!isUserSignedInAndOnDashboard()) return
+  if (isOperationalAudioMuted()) return
   try {
     if (type === 'order') {
       // Plays the 5-second ringtone sound

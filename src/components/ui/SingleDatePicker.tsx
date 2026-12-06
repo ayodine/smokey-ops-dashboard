@@ -138,11 +138,23 @@ export const SingleDatePicker: React.FC<SingleDatePickerProps> = ({
     return `${y}-${m}-${day}`
   }
 
+  const isDateDisabled = (d: Date): boolean => {
+    const str = formatDateStr(d)
+    if (minDate && str < minDate) return true
+    if (maxDate && str > maxDate) return true
+    return false
+  }
+
+  const canGoPrev = !minDate || formatDateStr(new Date(year, month, 0)) >= minDate
+  const canGoNext = !maxDate || formatDateStr(new Date(year, month + 1, 1)) <= maxDate
+  const isTodayDisabled = isDateDisabled(new Date())
+
   const formatDisplay = (d: Date): string => {
     return d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
   }
 
   const handleSelectDay = (d: Date) => {
+    if (isDateDisabled(d)) return
     const str = formatDateStr(d)
     onChange?.(str)
     setIsOpen(false)
@@ -151,6 +163,7 @@ export const SingleDatePicker: React.FC<SingleDatePickerProps> = ({
 
   const handleSelectToday = () => {
     const now = new Date()
+    if (isDateDisabled(now)) return
     handleSelectDay(now)
   }
 
@@ -213,7 +226,7 @@ export const SingleDatePicker: React.FC<SingleDatePickerProps> = ({
         <div
           ref={popoverRef}
           style={{ top: popoverCoords.top, left: popoverCoords.left, width: popoverCoords.width }}
-          className="fixed rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl p-4 font-sans z-[100] animate-in fade-in zoom-in-95 select-none"
+          className="fixed rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl p-4 font-sans z-[120] animate-in fade-in zoom-in-95 select-none"
         >
           {/* Month Header */}
           <div className="flex items-center justify-between pb-3 mb-2.5 border-b border-zinc-200 dark:border-zinc-800">
@@ -229,15 +242,27 @@ export const SingleDatePicker: React.FC<SingleDatePickerProps> = ({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setViewDate(new Date(year, month - 1, 1))}
-                className="w-7 h-7 flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer"
+                disabled={!canGoPrev}
+                onClick={() => canGoPrev && setViewDate(new Date(year, month - 1, 1))}
+                className={cn(
+                  'w-7 h-7 flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400',
+                  canGoPrev
+                    ? 'hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer'
+                    : 'opacity-35 cursor-not-allowed'
+                )}
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => setViewDate(new Date(year, month + 1, 1))}
-                className="w-7 h-7 flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer"
+                disabled={!canGoNext}
+                onClick={() => canGoNext && setViewDate(new Date(year, month + 1, 1))}
+                className={cn(
+                  'w-7 h-7 flex items-center justify-center rounded-lg border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400',
+                  canGoNext
+                    ? 'hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer'
+                    : 'opacity-35 cursor-not-allowed'
+                )}
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -289,20 +314,24 @@ export const SingleDatePicker: React.FC<SingleDatePickerProps> = ({
                     cell.date.getFullYear() === selectedDate.getFullYear() &&
                     cell.date.getMonth() === selectedDate.getMonth() &&
                     cell.date.getDate() === selectedDate.getDate()
+                  const disabledDay = isDateDisabled(cell.date)
 
                   return (
                     <button
                       key={idx}
                       type="button"
-                      onClick={() => handleSelectDay(cell.date)}
+                      disabled={disabledDay}
+                      onClick={() => !disabledDay && handleSelectDay(cell.date)}
                       className={cn(
-                        'h-8 w-full flex items-center justify-center text-xs rounded-lg transition-colors cursor-pointer',
-                        cell.isCurrentMonth
-                          ? 'text-zinc-900 dark:text-zinc-100 font-normal'
-                          : 'text-zinc-300 dark:text-zinc-700',
-                        isSelected
+                        'h-8 w-full flex items-center justify-center text-xs rounded-lg transition-colors',
+                        disabledDay
+                          ? 'text-zinc-300 dark:text-zinc-700 opacity-35 cursor-not-allowed'
+                          : cell.isCurrentMonth
+                            ? 'text-zinc-900 dark:text-zinc-100 font-normal cursor-pointer'
+                            : 'text-zinc-300 dark:text-zinc-700 cursor-pointer',
+                        isSelected && !disabledDay
                           ? 'bg-[#c0201f] text-white font-semibold shadow-xs'
-                          : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                          : !disabledDay && 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
                       )}
                     >
                       {cell.day}
@@ -317,8 +346,14 @@ export const SingleDatePicker: React.FC<SingleDatePickerProps> = ({
           <div className="pt-3 mt-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between">
             <button
               type="button"
+              disabled={isTodayDisabled}
               onClick={handleSelectToday}
-              className="text-xs font-semibold text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer"
+              className={cn(
+                'text-xs font-semibold transition-colors',
+                isTodayDisabled
+                  ? 'text-zinc-300 dark:text-zinc-600 cursor-not-allowed'
+                  : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 cursor-pointer'
+              )}
             >
               Today
             </button>

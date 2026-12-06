@@ -570,11 +570,14 @@ export interface PackagingQueueOrder {
   phone: string
   address: string
   total_amount: number
+  vat_amount?: number
+  coupon_discount?: number
   delivery_fee: number
   base_delivery_fee?: number | null
   delivery_zone?: string | null
   is_free_delivery_promo?: boolean
   delivery_mode: 'instant' | 'scheduled'
+  scheduled_delivery_date?: string | null
   payment_status: 'paid' | 'pending'
   order_status: 'ready_for_fulfillment' | 'in_packaging' | 'packaged'
   items_summary: string
@@ -621,12 +624,17 @@ export interface LogisticsDelivery {
   is_free_delivery_promo?: boolean
   total_amount?: number
   booked_fee?: number | null
-  rider_type: 'internal' | 'third_party'
+  rider_type: 'internal' | 'third_party' | 'external_third_party'
   assigned_rider: string
   assigned_rider_id?: number
   third_party_provider?: string | null
+  external_rider_status?: 'awaiting_collection' | 'collected' | string | null
+  external_rider_payout_amount?: number | null
+  external_rider_payout_status?: 'pending' | 'paid' | 'not_applicable' | string | null
   status: 'pending' | 'assigned' | 'in_transit' | 'out_for_delivery' | 'delivered' | 'failed' | 'cancelled'
   dispatch_date: string
+  created_at?: string | null
+  packaged_at?: string | null
   pickup_at: string | null
   delivered_at: string | null
   fee_verify_status: 'none' | 'pending' | 'approved' | 'flagged'
@@ -643,6 +651,8 @@ export interface ScheduledOrder {
   phone: string
   address: string
   total_amount: number
+  vat_amount?: number
+  coupon_discount?: number
   delivery_fee: number
   base_delivery_fee?: number | null
   delivery_zone?: string | null
@@ -750,6 +760,37 @@ export interface ThirdPartyWeeklySummary {
   loss_count: number
   gain_count: number
   even_count: number
+}
+
+export interface ExternalThirdPartyOrder {
+  id: number
+  order_ref: string
+  customer_name: string
+  phone: string
+  address: string
+  delivery_zone?: string | null
+  items_summary: string
+  total_amount: number
+  customer_delivery_fee: number
+  base_delivery_fee?: number | null
+  external_rider_status: 'awaiting_collection' | 'collected'
+  external_rider_transferred_at?: string | null
+  external_rider_transferred_by?: string | null
+  external_rider_transfer_reason?: string | null
+  external_rider_name?: string | null
+  external_rider_phone?: string | null
+  external_rider_company?: string | null
+  external_rider_handover_staff?: string | null
+  external_rider_collected_at?: string | null
+  external_rider_payout_amount: number
+  external_rider_payout_method?: 'cash' | 'bank_transfer' | 'none' | string | null
+  external_rider_payout_status: 'pending' | 'paid' | 'not_applicable'
+  external_rider_payout_ref?: string | null
+  external_rider_payout_proof_path?: string | null
+  external_rider_paid_at?: string | null
+  external_rider_paid_by?: string | null
+  notes?: string
+  created_at: string
 }
 
 // -------------------------------------------------------------
@@ -1986,6 +2027,8 @@ export interface WebsiteOrder {
   items_summary: string
   raw_items?: any[]
   total_amount: number
+  vat_amount?: number
+  coupon_discount?: number
   delivery_fee: number
   base_delivery_fee?: number | null
   delivery_zone?: string | null
@@ -2003,6 +2046,13 @@ export interface WebsiteOrder {
   scheduled_delivery_at: string
   paid_at?: string
   rider_name: string
+  rider_type?: 'internal' | 'third_party' | 'external_third_party' | null
+  external_rider_status?: 'awaiting_collection' | 'collected' | string | null
+  external_rider_name?: string | null
+  external_rider_phone?: string | null
+  external_rider_payout_amount?: number | null
+  external_rider_payout_method?: string | null
+  external_rider_payout_status?: string | null
   notes: string
 }
 
