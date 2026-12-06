@@ -10974,7 +10974,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         external_rider_transferred_at: updatedOrder.external_rider_transferred_at || lagosIso,
         external_rider_transferred_by: updatedOrder.external_rider_transferred_by || currentAccount?.name || 'Super Admin',
         external_rider_payout_amount: mappedExt.external_rider_payout_amount,
-        external_rider_payout_status: 'pending',
+        external_rider_payout_status: mappedExt.external_rider_payout_status,
         notes: updatedOrder.notes,
       })
       setWebsiteOrders(prev => {
@@ -10986,7 +10986,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           external_rider_status: 'awaiting_collection',
           external_rider_transferred_at: updatedOrder.external_rider_transferred_at || lagosIso,
           external_rider_payout_amount: mappedExt.external_rider_payout_amount,
-          external_rider_payout_status: 'pending',
+          external_rider_payout_status: mappedExt.external_rider_payout_status,
           scheduled_delivery_at: params.backfillDate,
           notes: updatedOrder.notes ?? w.notes,
         } : w)

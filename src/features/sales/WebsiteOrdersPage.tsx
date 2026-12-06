@@ -1638,9 +1638,8 @@ export const WebsiteOrdersPage: React.FC = () => {
                   description:
                     selectedOrder.delivery_fee > 0
                       ? `Customer sending own rider — pay out ${formatNaira(selectedOrder.delivery_fee)}`
-                      : 'Only needed when customer paid a delivery fee (> ₦0)',
-                  disabled: Number(selectedOrder.delivery_fee) <= 0,
-                  icon: <Truck className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+                      : "Free Delivery promo — ₦0 payout (track customer's rider under External 3P)",
+                  icon: <Truck className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />,
                   onClick: () => {
                     setTransferTarget('external_third_party')
                     setTransferReasonInput('')
@@ -2118,7 +2117,9 @@ export const WebsiteOrdersPage: React.FC = () => {
           }
           description={
             transferTarget === 'external_third_party'
-              ? "Move this order to External Third Party so counter staff pay out the customer's paid delivery fee to their own rider."
+              ? Number(selectedOrder.delivery_fee) > 0
+                ? "Move this order to External Third Party so counter staff pay out the customer's paid delivery fee to their own rider."
+                : "Free Delivery Promo order (₦0 paid) — move to External Third Party to track the customer's own rider handover with ₦0 payout."
               : Number(selectedOrder.delivery_fee) > 0
                 ? 'Move this order directly to the Store Pickup Counter for collection (₦0 rider payout — paid delivery fee is recorded in audit notes).'
                 : 'Free delivery order (₦0 paid) — move to Store Pickup Counter for collection by the rider sent by the customer.'

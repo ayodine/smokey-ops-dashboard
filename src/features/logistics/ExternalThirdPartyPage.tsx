@@ -440,7 +440,11 @@ export const ExternalThirdPartyPage: React.FC = () => {
       accessor: (o) => (
         <StatusBadge
           status={o.external_rider_status === 'collected' ? 'active' : 'pending'}
-          label={o.external_rider_status === 'collected' ? 'Collected & Paid Out' : 'Awaiting Collection'}
+          label={
+            o.external_rider_status === 'collected'
+              ? (o.external_rider_payout_amount > 0 ? 'Collected & Paid Out' : 'Collected (₦0 Payout)')
+              : 'Awaiting Collection'
+          }
         />
       ),
       sortValue: (o) => o.external_rider_status,
@@ -660,7 +664,9 @@ export const ExternalThirdPartyPage: React.FC = () => {
               <div className="p-3 flex justify-between items-center">
                 <span className="text-zinc-500 dark:text-zinc-400">Customer Paid Delivery Fee</span>
                 <span className="font-bold font-mono text-sm text-emerald-700 dark:text-emerald-400">
-                  {formatNaira(handoverTarget.customer_delivery_fee)}
+                  {Number(handoverTarget.customer_delivery_fee) > 0
+                    ? formatNaira(handoverTarget.customer_delivery_fee)
+                    : '₦0 (Free Delivery Promo — ₦0 Payout)'}
                 </span>
               </div>
             </div>
@@ -890,7 +896,11 @@ export const ExternalThirdPartyPage: React.FC = () => {
                 <span className="w-44 shrink-0 text-zinc-500 dark:text-zinc-400">Status</span>
                 <StatusBadge
                   status={detailsTarget.external_rider_status === 'collected' ? 'active' : 'pending'}
-                  label={detailsTarget.external_rider_status === 'collected' ? 'Collected & Paid Out' : 'Awaiting Collection'}
+                  label={
+                    detailsTarget.external_rider_status === 'collected'
+                      ? (detailsTarget.external_rider_payout_amount > 0 ? 'Collected & Paid Out' : 'Collected (₦0 Payout)')
+                      : 'Awaiting Collection'
+                  }
                 />
               </div>
               {detailsTarget.external_rider_name && (

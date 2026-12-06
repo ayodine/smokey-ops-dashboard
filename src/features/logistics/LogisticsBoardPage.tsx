@@ -496,11 +496,6 @@ export const LogisticsBoardPage: React.FC = () => {
       assignCustomDateEnabled &&
       (riderType === 'internal' || riderType === 'third_party' || riderType === 'external_third_party')
     ) {
-      if (riderType === 'external_third_party' && (Number(selectedDelivery.customer_delivery_fee) || 0) <= 0) {
-        setAssignBackfillError('Customer paid ₦0 delivery on this order. External Third Party transfer requires a paid delivery fee.')
-        return
-      }
-
       const match = riderType === 'internal'
         ? riders.find(r => Number(r.rider_user_id) === Number(internalRiderId))
         : null
@@ -581,7 +576,12 @@ export const LogisticsBoardPage: React.FC = () => {
     if (riderType === 'external_third_party') {
       const ok = await transferOrderToExternalThirdParty(selectedDelivery.order_ref, transferReason)
       if (ok) {
+        const targetRef = getCanonicalOrderRef(selectedDelivery)
+        setBackendDeliveries(prev =>
+          prev.filter(item => item.id !== selectedDelivery.id && getCanonicalOrderRef(item) !== targetRef)
+        )
         setIsAssignModalOpen(false)
+        refreshWebsiteOrders?.()
       }
       return
     }
@@ -745,9 +745,8 @@ export const LogisticsBoardPage: React.FC = () => {
         description:
           customerPaidFee > 0
             ? `Customer sending own rider — pay out ${formatNaira(customerPaidFee)}`
-            : 'Only needed when customer paid a delivery fee (> ₦0)',
-        disabled: customerPaidFee <= 0,
-        icon: <Truck className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+            : "Free Delivery promo — ₦0 payout (track customer's rider under External 3P)",
+        icon: <Truck className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />,
         onClick: () => {
           if (closeDetailsFirst) setIsDetailsModalOpen(false)
           handleOpenAssign(delivery, 'external_third_party')
@@ -1355,12 +1354,12 @@ export const LogisticsBoardPage: React.FC = () => {
             options={[
               { value: 'internal', label: 'In-House Rider (Smokey Hut In-House Dispatch Rider)' },
               { value: 'third_party', label: 'Third-Party Rider (Uber, InDrive, Gokada, Bolt, GIG)' },
-              ...(Number(selectedDelivery?.customer_delivery_fee) > 0
-                ? [{
-                    value: 'external_third_party',
-                    label: `Transfer to External 3P (Customer's Own Rider — Pay Out ${formatNaira(selectedDelivery?.customer_delivery_fee || 0)})`
-                  }]
-                : []),
+              {
+                value: 'external_third_party',
+                label: Number(selectedDelivery?.customer_delivery_fee) > 0
+                  ? `Transfer to External 3P (Customer's Own Rider — Pay Out ${formatNaira(selectedDelivery?.customer_delivery_fee || 0)})`
+                  : "Transfer to External 3P (Customer's Own Rider — Free Delivery ₦0 Payout)"
+              },
               {
                 value: 'store_pickup',
                 label: Number(selectedDelivery?.customer_delivery_fee) > 0
@@ -1372,15 +1371,23 @@ export const LogisticsBoardPage: React.FC = () => {
 
           {riderType === 'external_third_party' ? (
             <div className="space-y-3.5">
-              <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs space-y-1.5">
-                <div className="font-semibold text-amber-900 dark:text-amber-200">
+              <div className="p-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs space-y-1.5">
+                <div className="font-semibold text-kumo-strong">
                   Transfer to External Third Party (Customer&apos;s Own Rider)
                 </div>
-                <p className="text-amber-800 dark:text-amber-300 leading-relaxed">
-                  Customer paid <strong className="font-mono">{formatNaira(selectedDelivery?.customer_delivery_fee || 0)}</strong> for delivery.
-                  This order will leave the Dispatch Board, remove any in-house rider ledger entry, and move to{' '}
-                  <strong>Logistics → External Third Party</strong> so counter staff pay out the delivery fee when the customer&apos;s rider collects it.
-                </p>
+                {(Number(selectedDelivery?.customer_delivery_fee) || 0) > 0 ? (
+                  <p className="text-kumo-subtle leading-relaxed">
+                    Customer paid <strong className="font-mono">{formatNaira(selectedDelivery?.customer_delivery_fee || 0)}</strong> for delivery.
+                    This order will leave the Dispatch Board, remove any in-house rider ledger entry, and move to{' '}
+                    <strong>Logistics → External Third Party</strong> so counter staff pay out the delivery fee when the customer&apos;s rider collects it.
+                  </p>
+                ) : (
+                  <p className="text-kumo-subtle leading-relaxed">
+                    Customer paid <strong className="font-mono">₦0</strong> for delivery (Free Delivery Promo).
+                    This order will leave the Dispatch Board, remove any in-house rider ledger entry, and move to{' '}
+                    <strong>Logistics → External Third Party</strong> so counter staff log the customer&apos;s rider handover with <strong>₦0 payout</strong>.
+                  </p>
+                )}
               </div>
               <Input
                 label="Transfer Note / Reason (Optional)"
