@@ -11,6 +11,10 @@ import {
 } from '@/lib/backfillDelivery'
 import { BackfillDeliveredModal, type BackfillModalTarget } from './components/BackfillDeliveredModal'
 import { HistoricalBackfillSection } from './components/HistoricalBackfillSection'
+import {
+  filterEligibleBulkExternal3PTransferOrders,
+  summarizeBulkTransferOrders,
+} from '@/lib/externalThirdPartyBulk'
 import { MetricCard } from '@/components/ui/MetricCard'
 import { DataTable, ColumnDef } from '@/components/ui/DataTable'
 import { StatusBadge, StatusPill } from '@/components/ui/Badge'
@@ -170,6 +174,16 @@ export const LogisticsBoardPage: React.FC = () => {
   const [batchAssignTargets, setBatchAssignTargets] = useState<LogisticsDelivery[]>([])
   const [batchRiderId, setBatchRiderId] = useState<number>(() => riders[0]?.rider_user_id || 513)
   const [isBatchAssigning, setIsBatchAssigning] = useState(false)
+  const [batchExternal3PTargets, setBatchExternal3PTargets] = useState<LogisticsDelivery[]>([])
+  const [batchExternal3PReason, setBatchExternal3PReason] = useState('')
+  const [batchExternal3PBackfillEnabled, setBatchExternal3PBackfillEnabled] = useState(false)
+  const [batchExternal3PBackfillDate, setBatchExternal3PBackfillDate] = useState(() =>
+    new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' })
+  )
+  const [batchExternal3PBackfillTime, setBatchExternal3PBackfillTime] = useState('18:00')
+  const [batchExternal3PError, setBatchExternal3PError] = useState('')
+  const [isBatchExternal3PTransferring, setIsBatchExternal3PTransferring] = useState(false)
+  const [batchExternal3PProgress, setBatchExternal3PProgress] = useState<{ done: number; total: number } | null>(null)
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false)
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false)
   const [selectedDelivery, setSelectedDelivery] = useState<LogisticsDelivery | null>(null)
@@ -642,6 +656,124 @@ export const LogisticsBoardPage: React.FC = () => {
     if (assignedCount > 0) {
       setActiveTab('assigned')
       setActiveSubTab('all')
+    }
+  }
+
+  const batchExternal3PSummary = useMemo(
+    () => summarizeBulkTransferOrders(batchExternal3PTargets),
+    [batchExternal3PTargets]
+  )
+
+  const handleOpenBatchExternal3P = (items: LogisticsDelivery[]) => {
+    const eligible = filterEligibleBulkExternal3PTransferOrders(items || [])
+    if (eligible.length === 0) {
+      showToast('No eligible active or unassigned orders selected for External 3P transfer.', 'info')
+      return
+    }
+    const firstOrder = eligible[0]
+    setBatchExternal3PReason('')
+    setBatchExternal3PBackfillEnabled(false)
+    setBatchExternal3PBackfillDate(
+      resolveHistoricalOrderDateYMD({
+        dispatch_date: firstOrder.dispatch_date,
+        pickup_at: firstOrder.pickup_at,
+        delivered_at: firstOrder.delivered_at,
+        created_at: firstOrder.created_at,
+      })
+    )
+    setBatchExternal3PBackfillTime('18:00')
+    setBatchExternal3PError('')
+    setBatchExternal3PProgress(null)
+    setIsBatchExternal3PTransferring(false)
+    setBatchExternal3PTargets(eligible)
+  }
+
+  const handleConfirmBatchExternal3P = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (batchExternal3PTargets.length === 0) return
+
+    const useBackfill = isSuperAdmin && batchExternal3PBackfillEnabled
+    let validatedDate = batchExternal3PBackfillDate
+    let validatedTime = batchExternal3PBackfillTime
+
+    if (useBackfill) {
+      const validation = validateBackfillDeliveryInput({
+        deliveryDate: batchExternal3PBackfillDate,
+        deliveryTime: batchExternal3PBackfillTime,
+        dispatchMode: 'external_third_party',
+      })
+      if (!validation.valid) {
+        setBatchExternal3PError(validation.error)
+        return
+      }
+      validatedDate = validation.deliveryDate
+      validatedTime = validation.deliveryTime
+    }
+
+    setBatchExternal3PError('')
+    setIsBatchExternal3PTransferring(true)
+    setBatchExternal3PProgress({ done: 0, total: batchExternal3PTargets.length })
+
+    const succeededRefs = new Set<string>()
+    const failedRefs: string[] = []
+    const cleanReason = batchExternal3PReason.trim()
+
+    for (let i = 0; i < batchExternal3PTargets.length; i += 1) {
+      const delivery = batchExternal3PTargets[i]
+      const canonicalRef = getCanonicalOrderRef(delivery)
+      const ok = useBackfill
+        ? await backfillOrderDispatch(
+            delivery.id,
+            {
+              backfillDate: validatedDate,
+              backfillTime: validatedTime,
+              dispatchMode: 'external_third_party',
+              markDelivered: false,
+              reason: cleanReason || undefined,
+            },
+            delivery,
+            { silent: true }
+          )
+        : await transferOrderToExternalThirdParty(
+            delivery.order_ref,
+            cleanReason || undefined,
+            { silent: true }
+          )
+
+      if (ok) {
+        succeededRefs.add(canonicalRef)
+      } else {
+        failedRefs.push(canonicalRef || delivery.order_ref)
+      }
+      setBatchExternal3PProgress({ done: i + 1, total: batchExternal3PTargets.length })
+    }
+
+    if (succeededRefs.size > 0) {
+      setBackendDeliveries(prev =>
+        prev.filter(item => !succeededRefs.has(getCanonicalOrderRef(item)))
+      )
+      refreshWebsiteOrders?.()
+    }
+
+    const totalRequested = batchExternal3PTargets.length
+    setIsBatchExternal3PTransferring(false)
+    setBatchExternal3PProgress(null)
+    setBatchExternal3PTargets([])
+
+    if (failedRefs.length === 0) {
+      showToast(
+        useBackfill
+          ? `Backfilled & transferred ${succeededRefs.size} order(s) to External 3P for ${validatedDate} (${validatedTime} WAT).`
+          : `Transferred ${succeededRefs.size} order(s) to External Third Party (3PL Dispatch).`,
+        'success',
+        'Bulk External 3P Transfer'
+      )
+    } else {
+      showToast(
+        `Transferred ${succeededRefs.size} of ${totalRequested} order(s). Failed: ${failedRefs.join(', ')}.`,
+        succeededRefs.size > 0 ? 'info' : 'error',
+        'Bulk External 3P Transfer'
+      )
     }
   }
 
@@ -1209,6 +1341,12 @@ export const LogisticsBoardPage: React.FC = () => {
                       variant: 'primary',
                       onClick: handleOpenBatchAssign,
                     },
+                    {
+                      label: 'Transfer to External 3P',
+                      icon: <Truck className="w-3.5 h-3.5" />,
+                      variant: 'secondary',
+                      onClick: handleOpenBatchExternal3P,
+                    },
                   ]
                 : undefined
             }
@@ -1252,6 +1390,19 @@ export const LogisticsBoardPage: React.FC = () => {
               searchable={true}
               searchQuery={searchQuery}
               searchPlaceholder="Search active deliveries or riders..."
+              enableRowSelection={hasPermission('perm_queue_assign') && activeSubTab !== 'delivered'}
+              bulkActions={
+                hasPermission('perm_queue_assign') && activeSubTab !== 'delivered'
+                  ? [
+                      {
+                        label: 'Transfer to External 3P',
+                        icon: <Truck className="w-3.5 h-3.5" />,
+                        variant: 'secondary',
+                        onClick: handleOpenBatchExternal3P,
+                      },
+                    ]
+                  : undefined
+              }
               onRowClick={(d) => handleOpenDetails(d)}
               title={
                 activeSubTab === 'in_transit' 
@@ -2058,6 +2209,107 @@ export const LogisticsBoardPage: React.FC = () => {
               label: `${r.rider_name} (${r.active_assignments} active trips • ${r.status.toUpperCase()})`,
             }))}
           />
+        </form>
+      </Dialog>
+
+      {/* Bulk Transfer to External Third Party Modal */}
+      <Dialog
+        isOpen={batchExternal3PTargets.length > 0}
+        onClose={() => !isBatchExternal3PTransferring && setBatchExternal3PTargets([])}
+        title={`Bulk Transfer to External 3P (${batchExternal3PTargets.length} Orders)`}
+        description="Move selected orders to Logistics → External Third Party so counter staff can log handover & delivery fee payout for the customer's rider."
+        maxWidth="lg"
+        footer={
+          <div className="flex items-center justify-between w-full">
+            <Button
+              variant="secondary"
+              size="md"
+              type="button"
+              onClick={() => setBatchExternal3PTargets([])}
+              disabled={isBatchExternal3PTransferring}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="md"
+              type="submit"
+              form="batch-external-3p-form"
+              disabled={isBatchExternal3PTransferring}
+            >
+              {isBatchExternal3PTransferring && batchExternal3PProgress
+                ? `Transferring ${batchExternal3PProgress.done} of ${batchExternal3PProgress.total}...`
+                : isSuperAdmin && batchExternal3PBackfillEnabled
+                  ? `Backfill & Transfer ${batchExternal3PTargets.length} Orders`
+                  : `Transfer ${batchExternal3PTargets.length} Orders to External 3P`}
+            </Button>
+          </div>
+        }
+      >
+        <form id="batch-external-3p-form" onSubmit={handleConfirmBatchExternal3P} className="space-y-4">
+          <div className="grid grid-cols-3 gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 p-3 text-xs">
+            <div>
+              <span className="text-[11px] text-kumo-subtle block">Selected Orders</span>
+              <span className="font-semibold text-kumo-strong font-mono">{batchExternal3PSummary.totalCount}</span>
+            </div>
+            <div>
+              <span className="text-[11px] text-kumo-subtle block">Paid / Free Promo</span>
+              <span className="font-semibold text-kumo-strong font-mono">
+                {batchExternal3PSummary.paidCount} paid · {batchExternal3PSummary.freeCount} ₦0
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="text-[11px] text-kumo-subtle block">Payout Queue</span>
+              <span className="font-semibold text-kumo-strong font-mono">
+                {formatNaira(batchExternal3PSummary.totalPayoutQueue)}
+              </span>
+            </div>
+          </div>
+
+          <div className="max-h-44 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200/70 dark:divide-zinc-800 text-xs">
+            {batchExternal3PTargets.map(item => {
+              const fee = Math.max(0, Number(item.customer_delivery_fee) || 0)
+              return (
+                <div key={item.order_ref} className="px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-kumo-strong">{item.order_ref}</span>
+                    <span className="text-kumo-subtle ml-2 truncate">{item.customer_name}</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] text-kumo-subtle truncate max-w-[140px] hidden sm:inline">
+                      {item.address}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 font-mono text-[11px] font-semibold text-kumo-strong">
+                      {fee > 0 ? formatNaira(fee) : '₦0 Free'}
+                    </span>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          <Input
+            label="Shared Transfer Note / Reason (Optional)"
+            value={batchExternal3PReason}
+            onChange={(e) => setBatchExternal3PReason(e.target.value)}
+            placeholder="e.g. Bulk dispatch batch collected by customer's logistics rider"
+          />
+
+          {isSuperAdmin && (
+            <HistoricalBackfillSection
+              enabled={batchExternal3PBackfillEnabled}
+              onEnabledChange={(checked) => {
+                setBatchExternal3PBackfillEnabled(checked)
+                setBatchExternal3PError('')
+              }}
+              date={batchExternal3PBackfillDate}
+              time={batchExternal3PBackfillTime}
+              onDateChange={setBatchExternal3PBackfillDate}
+              onTimeChange={setBatchExternal3PBackfillTime}
+              variant="external_transfer"
+              error={batchExternal3PError}
+            />
+          )}
         </form>
       </Dialog>
 

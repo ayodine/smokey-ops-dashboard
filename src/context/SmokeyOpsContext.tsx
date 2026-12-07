@@ -566,7 +566,8 @@ interface SmokeyOpsContextType {
       bookedFee?: number | null
       feeEvidencePath?: string | null
     },
-    fallbackDelivery?: LogisticsDelivery
+    fallbackDelivery?: LogisticsDelivery,
+    options?: { silent?: boolean }
   ) => Promise<boolean>
   backfillExternalThirdPartyHandover: (
     orderIdOrRef: number | string,
@@ -582,7 +583,8 @@ interface SmokeyOpsContextType {
       payoutRef?: string
       payoutProofPath?: string | null
       notes?: string
-    }
+    },
+    options?: { silent?: boolean }
   ) => Promise<boolean>
   declineDelivery: (deliveryIdOrRef: number | string, reason: string, fallbackDelivery?: LogisticsDelivery) => Promise<boolean>
   updateRiderTask: (taskId: number, status: 'pending' | 'in_progress' | 'done') => void
@@ -598,7 +600,7 @@ interface SmokeyOpsContextType {
   payAndResetRider: (riderId: number) => Promise<boolean>
   markPickupCollected: (orderId: number, collectedBy: string, handoverStaff: string, collectorPhone?: string) => Promise<boolean>
   verifyThirdPartyFee: (deliveryIdOrRef: number | string, status: 'approved' | 'flagged', note?: string) => Promise<boolean>
-  transferOrderToExternalThirdParty: (orderIdOrRef: number | string, reason?: string) => Promise<boolean>
+  transferOrderToExternalThirdParty: (orderIdOrRef: number | string, reason?: string, options?: { silent?: boolean }) => Promise<boolean>
   completeExternalThirdPartyHandover: (
     orderIdOrRef: number | string,
     params: {
@@ -611,7 +613,8 @@ interface SmokeyOpsContextType {
       payoutRef?: string
       payoutProofPath?: string | null
       notes?: string
-    }
+    },
+    options?: { silent?: boolean }
   ) => Promise<boolean>
   revertExternalThirdPartyTransfer: (orderIdOrRef: number | string, reason?: string) => Promise<boolean>
   convertOrderToStorePickup: (orderIdOrRef: number | string, reason?: string) => Promise<boolean>
@@ -10901,8 +10904,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       bookedFee?: number | null
       feeEvidencePath?: string | null
     },
-    fallbackDelivery?: LogisticsDelivery
+    fallbackDelivery?: LogisticsDelivery,
+    options?: { silent?: boolean }
   ): Promise<boolean> => {
+    const silent = Boolean(options?.silent)
     if (!isSuperAdminBackfillActor(currentAccount)) {
       showToast('Only Root Super Admin can backfill historical dispatch records.', 'error', 'Access Denied')
       return false
@@ -10911,7 +10916,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const delivery = await resolveDeliveryRecord(deliveryIdOrRef, fallbackDelivery)
     const canonicalRef = getCanonicalOrderRef(delivery || deliveryIdOrRef) || String(deliveryIdOrRef).trim()
     if (!canonicalRef) {
-      showToast('Cannot locate order reference to backfill', 'error')
+      if (!silent) showToast('Cannot locate order reference to backfill', 'error')
       return false
     }
 
@@ -10937,7 +10942,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     })
 
     if (!result.success || !result.order) {
-      showToast(result.message || `Failed to backfill #${canonicalRef}`, 'error', 'Backfill Failed')
+      if (!silent) showToast(result.message || `Failed to backfill #${canonicalRef}`, 'error', 'Backfill Failed')
       return false
     }
 
@@ -10993,10 +10998,12 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         writeLocalCache('smokey_live_cache_v4_website_orders', next)
         return next
       })
-      showToast(
-        `Order #${canonicalRef} backfilled to External Third Party for ${params.backfillDate} (${timeStr} WAT)`,
-        'success'
-      )
+      if (!silent) {
+        showToast(
+          `Order #${canonicalRef} backfilled to External Third Party for ${params.backfillDate} (${timeStr} WAT)`,
+          'success'
+        )
+      }
       return true
     }
 
@@ -11137,12 +11144,14 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return next
     })
 
-    showToast(
-      markDelivered
-        ? `Order #${canonicalRef} backfilled Delivered for ${params.backfillDate} (${timeStr} WAT)`
-        : `Order #${canonicalRef} backfilled Dispatched (${riderName}) for ${params.backfillDate} (${timeStr} WAT)`,
-      'success'
-    )
+    if (!silent) {
+      showToast(
+        markDelivered
+          ? `Order #${canonicalRef} backfilled Delivered for ${params.backfillDate} (${timeStr} WAT)`
+          : `Order #${canonicalRef} backfilled Dispatched (${riderName}) for ${params.backfillDate} (${timeStr} WAT)`,
+        'success'
+      )
+    }
     return true
   }
 
@@ -11807,12 +11816,14 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const transferOrderToExternalThirdParty = async (
     orderIdOrRef: number | string,
-    reason?: string
+    reason?: string,
+    options?: { silent?: boolean }
   ): Promise<boolean> => {
+    const silent = Boolean(options?.silent)
     const staffName = currentAccount?.name || 'Operations Staff'
     const res = await OrderLifecycleService.transferToExternalThirdParty(orderIdOrRef, staffName, reason)
     if (!res.success || !res.order) {
-      showToast(res.message || 'Could not transfer order to External Third Party.', 'error', 'Transfer Failed')
+      if (!silent) showToast(res.message || 'Could not transfer order to External Third Party.', 'error', 'Transfer Failed')
       return false
     }
 
@@ -11862,7 +11873,9 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
     }
 
-    showToast(`Order #${canonicalRef} transferred to External Third Party (3PL Dispatch).`, 'success')
+    if (!silent) {
+      showToast(`Order #${canonicalRef} transferred to External Third Party (3PL Dispatch).`, 'success')
+    }
     return true
   }
 
@@ -11878,14 +11891,16 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       payoutRef?: string
       payoutProofPath?: string | null
       notes?: string
-    }
+    },
+    options?: { silent?: boolean }
   ): Promise<boolean> => {
+    const silent = Boolean(options?.silent)
     const res = await OrderLifecycleService.completeExternalThirdPartyHandover(orderIdOrRef, {
       ...params,
       paidBy: currentAccount?.name || params.handoverStaff,
     })
     if (!res.success || !res.order) {
-      showToast(res.message || 'Failed to complete handover & payout.', 'error', 'Handover Failed')
+      if (!silent) showToast(res.message || 'Failed to complete handover & payout.', 'error', 'Handover Failed')
       return false
     }
 
@@ -11928,18 +11943,20 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
     }
 
-    showSuccessModal({
-      title: 'Handover & Payout Completed',
-      message: `Order #${canonicalRef} handed over to ${params.riderName} (${params.riderPhone}).`,
-      details: [
-        { label: 'Order Ref', value: canonicalRef },
-        { label: 'External Rider', value: `${params.riderName} (${params.riderPhone})` },
-        { label: 'Delivery Fee Paid Out', value: formatNaira(mappedExt.external_rider_payout_amount) },
-        { label: 'Payout Method', value: mappedExt.external_rider_payout_method === 'bank_transfer' ? 'Bank Transfer' : (mappedExt.external_rider_payout_method === 'cash' ? 'Cash' : 'None (₦0)') },
-        { label: 'Handover Staff', value: params.handoverStaff },
-      ],
-    })
-    showToast(`Handed over #${canonicalRef} & paid out ${formatNaira(mappedExt.external_rider_payout_amount)}`, 'success')
+    if (!silent) {
+      showSuccessModal({
+        title: 'Handover & Payout Completed',
+        message: `Order #${canonicalRef} handed over to ${params.riderName} (${params.riderPhone}).`,
+        details: [
+          { label: 'Order Ref', value: canonicalRef },
+          { label: 'External Rider', value: `${params.riderName} (${params.riderPhone})` },
+          { label: 'Delivery Fee Paid Out', value: formatNaira(mappedExt.external_rider_payout_amount) },
+          { label: 'Payout Method', value: mappedExt.external_rider_payout_method === 'bank_transfer' ? 'Bank Transfer' : (mappedExt.external_rider_payout_method === 'cash' ? 'Cash' : 'None (₦0)') },
+          { label: 'Handover Staff', value: params.handoverStaff },
+        ],
+      })
+      showToast(`Handed over #${canonicalRef} & paid out ${formatNaira(mappedExt.external_rider_payout_amount)}`, 'success')
+    }
     return true
   }
 
@@ -11957,8 +11974,10 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       payoutRef?: string
       payoutProofPath?: string | null
       notes?: string
-    }
+    },
+    options?: { silent?: boolean }
   ): Promise<boolean> => {
+    const silent = Boolean(options?.silent)
     if (!isSuperAdminBackfillActor(currentAccount)) {
       showToast('Only Root Super Admin can backfill External Third Party handovers.', 'error', 'Access Denied')
       return false
@@ -11970,7 +11989,7 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       paidBy: currentAccount?.name || params.handoverStaff,
     })
     if (!res.success || !res.order) {
-      showToast(res.message || 'Failed to backfill handover & payout.', 'error', 'Backfill Handover Failed')
+      if (!silent) showToast(res.message || 'Failed to backfill handover & payout.', 'error', 'Backfill Handover Failed')
       return false
     }
 
@@ -12016,10 +12035,12 @@ export const SmokeyOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       )
     }
 
-    showToast(
-      `Backfilled External 3P handover #${canonicalRef} & payout (${formatNaira(mappedExt.external_rider_payout_amount)}) for ${params.backfillDate}`,
-      'success'
-    )
+    if (!silent) {
+      showToast(
+        `Backfilled External 3P handover #${canonicalRef} & payout (${formatNaira(mappedExt.external_rider_payout_amount)}) for ${params.backfillDate}`,
+        'success'
+      )
+    }
     return true
   }
 

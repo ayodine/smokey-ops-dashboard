@@ -7,6 +7,10 @@ import {
   resolveHistoricalOrderDateYMD,
   validateBackfillDeliveryInput,
 } from '@/lib/backfillDelivery'
+import {
+  filterEligibleBulkExternal3PHandoverOrders,
+  resolveBulkExternal3PHandoverPayout,
+} from '@/lib/externalThirdPartyBulk'
 import { HistoricalBackfillSection } from './components/HistoricalBackfillSection'
 import { formatDateRangeLabel } from '@/lib/dateFilterUtils'
 import { MetricCard } from '@/components/ui/MetricCard'
@@ -61,6 +65,7 @@ export const ExternalThirdPartyPage: React.FC = () => {
     completeExternalThirdPartyHandover,
     backfillExternalThirdPartyHandover,
     revertExternalThirdPartyTransfer,
+    showToast,
     hasPermission,
     currentAccount,
   } = useSmokeyOps()
@@ -93,6 +98,24 @@ export const ExternalThirdPartyPage: React.FC = () => {
   const [handoverBackfillDate, setHandoverBackfillDate] = useState(() => getTodayLagosDate())
   const [handoverBackfillTime, setHandoverBackfillTime] = useState('18:00')
   const [isSubmittingHandover, setIsSubmittingHandover] = useState(false)
+
+  // Bulk Handover & Payout Modal State (Shared Customer Rider Details)
+  const [bulkHandoverTargets, setBulkHandoverTargets] = useState<ExternalThirdPartyOrder[]>([])
+  const [bulkRiderName, setBulkRiderName] = useState('')
+  const [bulkRiderPhone, setBulkRiderPhone] = useState('')
+  const [bulkRiderCompany, setBulkRiderCompany] = useState('')
+  const [bulkHandoverStaff, setBulkHandoverStaff] = useState('')
+  const [bulkPayoutMethod, setBulkPayoutMethod] = useState<'cash' | 'bank_transfer'>('cash')
+  const [bulkPayoutRef, setBulkPayoutRef] = useState('')
+  const [bulkPayoutProof, setBulkPayoutProof] = useState<string | null>(null)
+  const [bulkHandoverNotes, setBulkHandoverNotes] = useState('')
+  const [bulkPayoutOverrides, setBulkPayoutOverrides] = useState<Record<string, string>>({})
+  const [bulkBackfillEnabled, setBulkBackfillEnabled] = useState(false)
+  const [bulkBackfillDate, setBulkBackfillDate] = useState(() => getTodayLagosDate())
+  const [bulkBackfillTime, setBulkBackfillTime] = useState('18:00')
+  const [bulkHandoverError, setBulkHandoverError] = useState('')
+  const [isSubmittingBulkHandover, setIsSubmittingBulkHandover] = useState(false)
+  const [bulkHandoverProgress, setBulkHandoverProgress] = useState<{ done: number; total: number } | null>(null)
 
   // Details & Lightbox Modal State
   const [detailsTarget, setDetailsTarget] = useState<ExternalThirdPartyOrder | null>(null)
@@ -311,6 +334,198 @@ export const ExternalThirdPartyPage: React.FC = () => {
 
     if (ok) {
       setHandoverTarget(null)
+    }
+  }
+
+  const bulkHasAnyPaidOrder = useMemo(
+    () => bulkHandoverTargets.some(o => Math.max(0, Number(o.customer_delivery_fee) || 0) > 0),
+    [bulkHandoverTargets]
+  )
+
+  const bulkTotalPayout = useMemo(() => {
+    return bulkHandoverTargets.reduce((sum, o) => {
+      const ref = getCanonicalOrderRef(o)
+      const maxAllowed = Math.max(0, Number(o.customer_delivery_fee) || 0)
+      if (maxAllowed === 0) return sum
+      const raw = bulkPayoutOverrides[ref]
+      const val = raw === undefined ? maxAllowed : Number(raw)
+      return sum + (Number.isFinite(val) && val >= 0 ? val : 0)
+    }, 0)
+  }, [bulkHandoverTargets, bulkPayoutOverrides])
+
+  const handleOpenBulkHandover = (items: ExternalThirdPartyOrder[]) => {
+    const eligible = filterEligibleBulkExternal3PHandoverOrders(items || [])
+    if (eligible.length === 0) {
+      showToast('All selected orders have already been handed over and paid out.', 'info')
+      return
+    }
+    const defaults: Record<string, string> = {}
+    for (const o of eligible) {
+      defaults[getCanonicalOrderRef(o)] = String(Math.max(0, Number(o.customer_delivery_fee) || 0))
+    }
+    const first = eligible[0]
+    setBulkPayoutOverrides(defaults)
+    setBulkRiderName('')
+    setBulkRiderPhone('')
+    setBulkRiderCompany('')
+    setBulkHandoverStaff(currentAccount?.name || '')
+    setBulkPayoutMethod('cash')
+    setBulkPayoutRef('')
+    setBulkPayoutProof(null)
+    setBulkHandoverNotes('')
+    setBulkBackfillEnabled(false)
+    setBulkBackfillDate(
+      resolveHistoricalOrderDateYMD({
+        external_rider_transferred_at: first.external_rider_transferred_at,
+        created_at: first.created_at,
+      })
+    )
+    setBulkBackfillTime('18:00')
+    setBulkHandoverError('')
+    setBulkHandoverProgress(null)
+    setIsSubmittingBulkHandover(false)
+    setBulkHandoverTargets(eligible)
+  }
+
+  const handleConfirmBulkHandover = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (bulkHandoverTargets.length === 0) return
+
+    const cleanName = bulkRiderName.trim()
+    const cleanPhone = bulkRiderPhone.trim()
+    const cleanStaff = bulkHandoverStaff.trim()
+
+    if (!cleanName) {
+      setBulkHandoverError("Enter the customer's rider full name (applies to all selected orders).")
+      return
+    }
+    if (!cleanPhone) {
+      setBulkHandoverError("Enter the customer's rider phone number.")
+      return
+    }
+    if (!cleanStaff) {
+      setBulkHandoverError('Enter the Smokey Hut handover staff name.')
+      return
+    }
+
+    const resolvedItems: Array<{
+      order: ExternalThirdPartyOrder
+      ref: string
+      payoutAmount: number
+      payoutMethod: 'cash' | 'bank_transfer' | 'none'
+    }> = []
+
+    for (const order of bulkHandoverTargets) {
+      const ref = getCanonicalOrderRef(order)
+      const rawVal = bulkPayoutOverrides[ref]
+      const numericOverride = rawVal === undefined || rawVal === '' ? 0 : Number(rawVal)
+      const check = resolveBulkExternal3PHandoverPayout(
+        order.customer_delivery_fee,
+        numericOverride,
+        bulkPayoutMethod
+      )
+      if (!check.valid) {
+        setBulkHandoverError(`${ref}: ${check.error}`)
+        return
+      }
+      resolvedItems.push({
+        order,
+        ref,
+        payoutAmount: check.payoutAmount,
+        payoutMethod: check.payoutMethod,
+      })
+    }
+
+    const useBackfill = isSuperAdmin && bulkBackfillEnabled
+    let validatedDate = bulkBackfillDate
+    let validatedTime = bulkBackfillTime
+
+    if (useBackfill) {
+      const validation = validateBackfillDeliveryInput({
+        deliveryDate: bulkBackfillDate,
+        deliveryTime: bulkBackfillTime,
+        dispatchMode: 'external_third_party',
+      })
+      if (!validation.valid) {
+        setBulkHandoverError(validation.error)
+        return
+      }
+      validatedDate = validation.deliveryDate
+      validatedTime = validation.deliveryTime
+    }
+
+    setBulkHandoverError('')
+    setIsSubmittingBulkHandover(true)
+    setBulkHandoverProgress({ done: 0, total: resolvedItems.length })
+
+    let successCount = 0
+    let disbursedTotal = 0
+    const failedRefs: string[] = []
+
+    for (let i = 0; i < resolvedItems.length; i += 1) {
+      const item = resolvedItems[i]
+      const ok = useBackfill
+        ? await backfillExternalThirdPartyHandover(
+            item.ref,
+            {
+              backfillDate: validatedDate,
+              backfillTime: validatedTime,
+              riderName: cleanName,
+              riderPhone: cleanPhone,
+              handoverStaff: cleanStaff,
+              payoutAmount: item.payoutAmount,
+              payoutMethod: item.payoutMethod,
+              riderCompany: bulkRiderCompany.trim() || undefined,
+              payoutRef: bulkPayoutRef.trim() || undefined,
+              payoutProofPath: bulkPayoutProof,
+              notes: bulkHandoverNotes.trim() || undefined,
+            },
+            { silent: true }
+          )
+        : await completeExternalThirdPartyHandover(
+            item.ref,
+            {
+              riderName: cleanName,
+              riderPhone: cleanPhone,
+              handoverStaff: cleanStaff,
+              payoutAmount: item.payoutAmount,
+              payoutMethod: item.payoutMethod,
+              riderCompany: bulkRiderCompany.trim() || undefined,
+              payoutRef: bulkPayoutRef.trim() || undefined,
+              payoutProofPath: bulkPayoutProof,
+              notes: bulkHandoverNotes.trim() || undefined,
+            },
+            { silent: true }
+          )
+
+      if (ok) {
+        successCount += 1
+        disbursedTotal += item.payoutAmount
+      } else {
+        failedRefs.push(item.ref)
+      }
+      setBulkHandoverProgress({ done: i + 1, total: resolvedItems.length })
+    }
+
+    setIsSubmittingBulkHandover(false)
+    setBulkHandoverProgress(null)
+    setBulkHandoverTargets([])
+    refreshExternalThirdPartyOrders()
+
+    if (failedRefs.length === 0) {
+      showToast(
+        useBackfill
+          ? `Backfilled handover for ${successCount} order(s) with rider ${cleanName} • Total Payout ${formatNaira(disbursedTotal)} (${validatedDate} ${validatedTime} WAT).`
+          : `Handed over ${successCount} order(s) to ${cleanName} • Total Payout ${formatNaira(disbursedTotal)}.`,
+        'success',
+        'Bulk Handover & Payout Completed'
+      )
+    } else {
+      showToast(
+        `Handed over ${successCount} of ${resolvedItems.length} order(s) (${formatNaira(disbursedTotal)}). Failed: ${failedRefs.join(', ')}.`,
+        successCount > 0 ? 'info' : 'error',
+        'Bulk Handover & Payout'
+      )
     }
   }
 
@@ -605,6 +820,19 @@ export const ExternalThirdPartyPage: React.FC = () => {
         onDateRangeChange={setDateRange}
         externalDateFilter={true}
         dateField={getExternalThirdPartyAuditDate}
+        enableRowSelection={canManage}
+        bulkActions={
+          canManage
+            ? [
+                {
+                  label: 'Bulk Hand Over & Pay Out',
+                  icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  variant: 'primary',
+                  onClick: handleOpenBulkHandover,
+                },
+              ]
+            : undefined
+        }
         isLoading={isRefreshing && externalThirdPartyOrders.length === 0}
         onRowClick={(o) => setDetailsTarget(o)}
         emptyMessage={
@@ -1073,6 +1301,215 @@ export const ExternalThirdPartyPage: React.FC = () => {
               onChange={(e) => setRevertReason(e.target.value)}
               placeholder="e.g. Customer asked Smokey rider to deliver instead"
             />
+          </form>
+        </Dialog>
+      )}
+
+      {/* Bulk Hand Over & Pay Out Modal */}
+      {bulkHandoverTargets.length > 0 && (
+        <Dialog
+          isOpen={true}
+          onClose={() => !isSubmittingBulkHandover && setBulkHandoverTargets([])}
+          title={`Bulk Hand Over & Pay Out (${bulkHandoverTargets.length} Orders)`}
+          description="Enter the customer's rider details once to apply across every selected order in this batch."
+          maxWidth="xl"
+          footer={
+            <div className="flex items-center justify-between w-full">
+              <Button
+                variant="secondary"
+                size="md"
+                type="button"
+                onClick={() => setBulkHandoverTargets([])}
+                disabled={isSubmittingBulkHandover}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                type="submit"
+                form="bulk-external-3p-handover-form"
+                disabled={isSubmittingBulkHandover}
+              >
+                {isSubmittingBulkHandover && bulkHandoverProgress
+                  ? `Processing ${bulkHandoverProgress.done} of ${bulkHandoverProgress.total}...`
+                  : isSuperAdmin && bulkBackfillEnabled
+                    ? `Backfill & Hand Over ${bulkHandoverTargets.length} Orders (${formatNaira(bulkTotalPayout)})`
+                    : `Hand Over ${bulkHandoverTargets.length} Orders (${formatNaira(bulkTotalPayout)})`}
+              </Button>
+            </div>
+          }
+        >
+          <form id="bulk-external-3p-handover-form" onSubmit={handleConfirmBulkHandover} className="space-y-4">
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/60 px-3.5 py-2.5 flex items-center justify-between text-xs">
+              <span className="text-kumo-subtle">
+                One rider entry applies to all <strong className="text-kumo-strong">{bulkHandoverTargets.length}</strong> orders in this batch
+              </span>
+              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                Total Payout: {formatNaira(bulkTotalPayout)}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <Input
+                label="Customer's Rider Name (Applies to All)"
+                value={bulkRiderName}
+                onChange={(e) => setBulkRiderName(e.target.value)}
+                placeholder="e.g. Musa Ibrahim"
+                required
+              />
+              <Input
+                label="Customer's Rider Phone"
+                value={bulkRiderPhone}
+                onChange={(e) => setBulkRiderPhone(e.target.value)}
+                placeholder="e.g. 08031234567"
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <Input
+                label="Rider Company / Plate No. (Optional)"
+                value={bulkRiderCompany}
+                onChange={(e) => setBulkRiderCompany(e.target.value)}
+                placeholder="e.g. Bolt / Plate KSF-123AA"
+              />
+              <Input
+                label="Handover Staff Name"
+                value={bulkHandoverStaff}
+                onChange={(e) => setBulkHandoverStaff(e.target.value)}
+                placeholder="Staff handing over orders"
+                required
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-kumo-strong">Selected Orders &amp; Payout Amounts</span>
+                <span className="text-[11px] text-kumo-subtle font-mono">
+                  Total: {formatNaira(bulkTotalPayout)}
+                </span>
+              </div>
+              <div className="max-h-44 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200/70 dark:divide-zinc-800 text-xs">
+                {bulkHandoverTargets.map((o) => {
+                  const ref = getCanonicalOrderRef(o)
+                  const maxFee = Math.max(0, Number(o.customer_delivery_fee) || 0)
+                  const isFree = maxFee === 0
+                  return (
+                    <div key={ref} className="px-3 py-2 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-kumo-strong truncate">
+                          {ref} · {o.customer_name}
+                        </div>
+                        <div className="text-[11px] text-kumo-subtle">
+                          Cust Paid:{' '}
+                          <span className="font-mono">
+                            {isFree ? '₦0 (Free Delivery Promo)' : formatNaira(maxFee)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-28 shrink-0">
+                        <input
+                          type="number"
+                          min={0}
+                          max={maxFee}
+                          disabled={isFree}
+                          aria-label={`Payout amount for ${ref}`}
+                          value={isFree ? '0' : (bulkPayoutOverrides[ref] ?? String(maxFee))}
+                          onChange={(e) =>
+                            setBulkPayoutOverrides((prev) => ({ ...prev, [ref]: e.target.value }))
+                          }
+                          className="w-full h-8 px-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-mono text-right text-zinc-900 dark:text-zinc-100 disabled:opacity-55 disabled:bg-zinc-100 dark:disabled:bg-zinc-800"
+                        />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            {bulkHasAnyPaidOrder ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <Select
+                  label="Payout Method (Paid Orders)"
+                  value={bulkPayoutMethod}
+                  onChange={(e) => setBulkPayoutMethod(e.target.value as 'cash' | 'bank_transfer')}
+                  onValueChange={(val) => setBulkPayoutMethod(val as 'cash' | 'bank_transfer')}
+                  options={[
+                    { value: 'cash', label: 'Cash at Counter' },
+                    { value: 'bank_transfer', label: 'Bank Transfer' },
+                  ]}
+                />
+                {bulkPayoutMethod === 'bank_transfer' && bulkTotalPayout > 0 ? (
+                  <Input
+                    label="Transfer Reference / Receipt No. (Optional)"
+                    value={bulkPayoutRef}
+                    onChange={(e) => setBulkPayoutRef(e.target.value)}
+                    placeholder="e.g. NIP-20261205-9988"
+                  />
+                ) : (
+                  <Input
+                    label="Shared Handover Notes (Optional)"
+                    value={bulkHandoverNotes}
+                    onChange={(e) => setBulkHandoverNotes(e.target.value)}
+                    placeholder="e.g. Customer verified rider via call"
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-xs text-kumo-subtle">
+                All selected orders are <strong className="text-kumo-strong">Free Delivery Promo (₦0)</strong> — handover will be logged with <strong className="font-mono text-kumo-strong">₦0 / None</strong> payout.
+              </div>
+            )}
+
+            {bulkHasAnyPaidOrder && bulkPayoutMethod === 'bank_transfer' && bulkTotalPayout > 0 && (
+              <Input
+                label="Shared Handover Notes (Optional)"
+                value={bulkHandoverNotes}
+                onChange={(e) => setBulkHandoverNotes(e.target.value)}
+                placeholder="e.g. Customer verified rider via call"
+              />
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-kumo-strong block">
+                Shared Payout Receipt / Sign-Off Photo (Optional)
+              </label>
+              <FileUpload
+                value={bulkPayoutProof || ''}
+                onChange={(newUrl) => setBulkPayoutProof(newUrl || null)}
+                title="Upload transfer receipt or signed cash voucher"
+                description="PNG, JPG, or WEBP up to 5MB (applies to batch)"
+                browseLabel="Browse image"
+                draggingLabel="Drop receipt image"
+                fileReadyText="Receipt attached"
+                accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                showBorderBeam={false}
+                showFileList={true}
+              />
+            </div>
+
+            {isSuperAdmin && (
+              <HistoricalBackfillSection
+                enabled={bulkBackfillEnabled}
+                onEnabledChange={(checked) => {
+                  setBulkBackfillEnabled(checked)
+                  setBulkHandoverError('')
+                }}
+                date={bulkBackfillDate}
+                time={bulkBackfillTime}
+                onDateChange={setBulkBackfillDate}
+                onTimeChange={setBulkBackfillTime}
+                variant="external_handover"
+              />
+            )}
+
+            {bulkHandoverError && (
+              <div className="flex items-center gap-1.5 text-xs text-[#c0201f] font-medium p-2.5 rounded-lg bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{bulkHandoverError}</span>
+              </div>
+            )}
           </form>
         </Dialog>
       )}
