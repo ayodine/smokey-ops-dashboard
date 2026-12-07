@@ -355,6 +355,14 @@ export const CommandMenu: React.FC<CommandMenuProps> = ({ isOpen, onClose }) => 
         icon: CreditCard,
       },
       {
+        id: 'page-customers',
+        title: 'Customers & Campaigns',
+        subtitle: 'Customer loyalty directory, spending tiers, order history, and email campaigns',
+        category: 'Pages',
+        href: '/sales/customers',
+        icon: Users,
+      },
+      {
         id: 'page-delivery-zones',
         title: 'Delivery Zones & Fees',
         subtitle: 'Lagos delivery corridors, base zone fees, and surcharge pricing',

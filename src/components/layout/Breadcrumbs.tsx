@@ -43,6 +43,7 @@ export const Breadcrumbs: React.FC = () => {
     products: 'Products & SKUs',
     procurement: 'Procurement (POs)',
     orders: 'Website orders',
+    customers: 'Customers',
     quality: 'Quality control',
     dispatch: 'Dispatch queue',
     shipments: 'Shipment tracking',

@@ -35,6 +35,7 @@ import { AccountHomePage } from '@/features/overview/AccountHomePage'
 import { WebsiteOrdersPage } from '@/features/sales/WebsiteOrdersPage'
 import { AbandonedCartsPage } from '@/features/sales/AbandonedCartsPage'
 import { PaymentsPage } from '@/features/sales/PaymentsPage'
+import { CustomersPage } from '@/features/sales/CustomersPage'
 import { HomepageBannersPage } from '@/features/sales/HomepageBannersPage'
 import { PopupBannersPage } from '@/features/sales/PopupBannersPage'
 import { DiscountPromoCodesPage } from '@/features/promo/DiscountPromoCodesPage'
@@ -73,6 +74,8 @@ export function App() {
                 <Route path="sales/website-orders" element={<Navigate to="/sales/orders" replace />} />
                 <Route path="sales/abandoned-carts" element={<AbandonedCartsPage />} />
                 <Route path="sales/payments" element={<PaymentsPage />} />
+                <Route path="sales/customers" element={<CustomersPage />} />
+                <Route path="customers" element={<Navigate to="/sales/customers" replace />} />
                 <Route path="sales/banners" element={<Navigate to="/promo/banners" replace />} />
 
                 {/* 0b. PROMO & BANNER DOMAIN */}

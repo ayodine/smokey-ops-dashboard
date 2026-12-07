@@ -887,6 +887,9 @@ export type PermissionId =
   | 'perm_abandoned_carts_recover'
   | 'perm_payments_view'
   | 'perm_payments_verify'
+  | 'perm_customers_view'
+  | 'perm_customers_manage'
+  | 'perm_customers_delete'
   | 'perm_sales_inventory_view'
   | 'perm_sales_catalog'
   // Promo & Banner
@@ -978,6 +981,9 @@ export const PERMISSION_DEFINITIONS: Record<PermissionId, SystemPermissionDef> =
   perm_abandoned_carts_recover: { id: 'perm_abandoned_carts_recover', label: 'Recover Abandoned Carts & Customer Outreach', category: 'Sales', description: 'Initiate customer recovery outreach via WhatsApp/SMS, copy recovery checkout links, and update recovery status.' },
   perm_payments_view: { id: 'perm_payments_view', label: 'View Payments & Transactions Page', category: 'Sales', pageRoute: '/sales/payments', isPageView: true, description: 'Access /sales/payments to audit Paystack card/transfer transactions, USSD payments, and payment channel reconciliations.' },
   perm_payments_verify: { id: 'perm_payments_verify', label: 'Verify Paystack Transactions & Audit Channel Logs', category: 'Sales', description: 'Audit transaction reference logs, verify Paystack payment settlements, and review refund histories.' },
+  perm_customers_view: { id: 'perm_customers_view', label: 'View Customers Page', category: 'Sales', pageRoute: '/sales/customers', isPageView: true, description: 'Access /sales/customers to inspect customer directory, spending tiers, order history, and campaign logs.' },
+  perm_customers_manage: { id: 'perm_customers_manage', label: 'Manage Customers & Email Campaigns', category: 'Sales', description: 'Send direct customer emails, correct customer emails, compose and dispatch email campaigns, and retry failed deliveries.' },
+  perm_customers_delete: { id: 'perm_customers_delete', label: 'Delete Customer Records', category: 'Sales', description: 'Soft-delete customer order histories from the customer directory.' },
   perm_sales_inventory_view: { id: 'perm_sales_inventory_view', label: 'View Sales Inventory Page', category: 'Sales', pageRoute: '/inventory/sales', isPageView: true, description: 'Access /inventory/sales to view finished smoked products stock, oven buffer, and sales breakdown.' },
   perm_sales_catalog: { id: 'perm_sales_catalog', label: 'Edit Sales Inventory, Pricing & Menu Catalog', category: 'Sales', description: 'Add new finished sales products, manually adjust finished stock, and configure menu selling prices.' },
 
@@ -1088,6 +1094,12 @@ export const LEGACY_PERMISSION_ALIASES: Record<string, string[]> = {
   'View Payments & Transactions Page': ['View Payments & Transactions', 'Payments:view', 'Transactions:view'],
   perm_payments_verify: ['Verify Payments', 'Payments:verify'],
   'Verify Paystack Transactions & Audit Channel Logs': ['Verify Payments', 'Payments:verify'],
+  perm_customers_view: ['View Customers', 'Customers:view'],
+  'View Customers Page': ['View Customers', 'Customers:view'],
+  perm_customers_manage: ['Manage Customers', 'Customers:manage', 'Email Campaigns'],
+  'Manage Customers & Email Campaigns': ['Manage Customers', 'Customers:manage', 'Email Campaigns'],
+  perm_customers_delete: ['Delete Customers', 'Customers:delete'],
+  'Delete Customer Records': ['Delete Customers', 'Customers:delete'],
 
   // Packaging
   perm_packaging_exec_view: ['Portion Pack-out Logging'],
@@ -1249,6 +1261,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, string[]> = {
     'Recover Abandoned Carts & Customer Outreach',
     'View Payments & Transactions Page',
     'Verify Paystack Transactions & Audit Channel Logs',
+    'View Customers Page',
+    'Manage Customers & Email Campaigns',
     'View Operating Offices & Facilities Page',
     'Manage Operating Offices & Regional Hubs',
     'View Support & Help Desk Page',
@@ -1321,6 +1335,8 @@ export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, string[]> = {
     'Recover Abandoned Carts & Customer Outreach',
     'View Payments & Transactions Page',
     'Verify Paystack Transactions & Audit Channel Logs',
+    'View Customers Page',
+    'Manage Customers & Email Campaigns',
     'View Sales Inventory Page',
     'Edit Sales Inventory, Pricing & Menu Catalog',
     'View Discount & Promo Codes Page',
@@ -1482,6 +1498,7 @@ export const ROUTE_ACCESS_RULES: RouteAccessRule[] = [
   { prefix: '/sales/orders', requiredPermissions: ['perm_orders_view', 'perm_orders_status', 'perm_orders_kpi_view', 'perm_orders_export', 'perm_pos_manage', 'View Website Orders Page', 'Edit & Reschedule Website Orders', 'View Order KPI Metric Cards & Analytics Graphs', 'Export Website Order & Revenue Reports', 'Manage Walk-in POS Orders & Counter Sales'], title: 'Website Orders' },
   { prefix: '/sales/abandoned-carts', requiredPermissions: ['perm_abandoned_carts_view', 'View Abandoned Carts Page', 'perm_abandoned_carts_recover', 'Recover Abandoned Carts & Customer Outreach'], title: 'Abandoned Carts' },
   { prefix: '/sales/payments', requiredPermissions: ['perm_payments_view', 'View Payments & Transactions Page', 'perm_payments_verify', 'Verify Paystack Transactions & Audit Channel Logs'], title: 'Payments & Transactions' },
+  { prefix: '/sales/customers', requiredPermissions: ['perm_customers_view', 'View Customers Page', 'perm_customers_manage', 'Manage Customers & Email Campaigns'], title: 'Customers & Campaigns' },
   { prefix: '/sales/banners', requiredPermissions: ['perm_banners_view', 'perm_banners_edit', 'View Homepage Banners Page', 'Manage & Publish Homepage Banners'], title: 'Homepage Banners' },
   { prefix: '/promo/codes', requiredPermissions: ['perm_promo_codes_view', 'perm_promo_codes_edit', 'View Discount & Promo Codes Page', 'Create & Manage Discount Promo Codes'], title: 'Discount & Promo Codes' },
   { prefix: '/promo/banners', requiredPermissions: ['perm_banners_view', 'perm_banners_edit', 'View Homepage Banners Page', 'Manage & Publish Homepage Banners'], title: 'Homepage Banners' },
